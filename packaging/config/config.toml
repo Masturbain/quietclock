@@ -1,0 +1,123 @@
+# quietclock configuration file
+# Installed to /etc/quietclock/config.toml
+#
+# Restart not required after editing via TUI (`s` saves automatically).
+# If edited manually, run: sudo systemctl restart quietclock
+
+default_profile = "quiet"
+poll_interval_ms = 300
+socket_path = "/run/quietclock/quietclock.sock"
+socket_mode = "0666"
+socket_group = ""
+state_path = "/var/lib/quietclock/state.json"
+restore_on_exit = true
+
+# Automatically switch profiles when unplugging / plugging AC power
+auto_battery_switch = true
+battery_profile = "battery"
+ac_profile = "quiet"
+
+[profiles.silent]
+description = "Whisper-quiet mode: disables turbo, caps P-cores & RAPL tightly to keep fans off."
+target_temp_c = 54.0
+hysteresis_c = 3.0
+min_freq_pct = 25.0
+p_core_cruise_pct = 38.0
+p_core_boost_pct = 56.0
+e_core_cruise_pct = 55.0
+e_core_boost_pct = 72.0
+boost_load_pct = 50.0
+single_core_boost_pct = 85.0
+boost_delay_ms = 2200
+cooldown_delay_ms = 2500
+ramp_up_pct_per_sec = 20.0
+ramp_down_pct_per_sec = 18.0
+turbo_mode = "off"
+epp = "power"
+boost_epp = "balance_power"
+pl1_watts = 10.0
+pl2_watts = 14.0
+
+[profiles.quiet]
+description = "Smart dynamic quiet: absorbs micro-spikes silently, ramps smoothly on real sustained load."
+target_temp_c = 64.0
+hysteresis_c = 3.0
+min_freq_pct = 30.0
+p_core_cruise_pct = 50.0
+p_core_boost_pct = 92.0
+e_core_cruise_pct = 65.0
+e_core_boost_pct = 95.0
+boost_load_pct = 35.0
+single_core_boost_pct = 75.0
+boost_delay_ms = 1200
+cooldown_delay_ms = 3000
+ramp_up_pct_per_sec = 35.0
+ramp_down_pct_per_sec = 15.0
+turbo_mode = "dynamic"
+epp = "balance_power"
+boost_epp = "balance_performance"
+pl1_watts = 18.0
+pl2_watts = 26.0
+
+[profiles.balanced]
+description = "Responsive daily driver: faster boost with moderate thermal & PL2 ceiling."
+target_temp_c = 74.0
+hysteresis_c = 3.0
+min_freq_pct = 35.0
+p_core_cruise_pct = 65.0
+p_core_boost_pct = 100.0
+e_core_cruise_pct = 80.0
+e_core_boost_pct = 100.0
+boost_load_pct = 25.0
+single_core_boost_pct = 65.0
+boost_delay_ms = 500
+cooldown_delay_ms = 4000
+ramp_up_pct_per_sec = 55.0
+ramp_down_pct_per_sec = 15.0
+turbo_mode = "on"
+epp = "balance_power"
+boost_epp = "balance_performance"
+pl1_watts = 26.0
+pl2_watts = 38.0
+
+[profiles.performance]
+description = "Unleashed performance: full clocks, turbo always enabled, high thermal headroom."
+target_temp_c = 88.0
+hysteresis_c = 3.0
+min_freq_pct = 45.0
+p_core_cruise_pct = 100.0
+p_core_boost_pct = 100.0
+e_core_cruise_pct = 100.0
+e_core_boost_pct = 100.0
+boost_load_pct = 10.0
+single_core_boost_pct = 30.0
+boost_delay_ms = 0
+cooldown_delay_ms = 5000
+ramp_up_pct_per_sec = 100.0
+ramp_down_pct_per_sec = 20.0
+turbo_mode = "on"
+epp = "balance_performance"
+boost_epp = "performance"
+pl1_watts = 45.0
+pl2_watts = 64.0
+
+[profiles.battery]
+description = "Max battery life: ultra-low wattage, cool & silent on the go."
+target_temp_c = 52.0
+hysteresis_c = 3.0
+min_freq_pct = 22.0
+p_core_cruise_pct = 32.0
+p_core_boost_pct = 48.0
+e_core_cruise_pct = 50.0
+e_core_boost_pct = 65.0
+boost_load_pct = 55.0
+single_core_boost_pct = 88.0
+boost_delay_ms = 2800
+cooldown_delay_ms = 2000
+ramp_up_pct_per_sec = 18.0
+ramp_down_pct_per_sec = 22.0
+turbo_mode = "off"
+epp = "power"
+boost_epp = "power"
+pl1_watts = 8.0
+pl2_watts = 12.0

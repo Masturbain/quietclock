@@ -1,0 +1,149 @@
+package ipc
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	"github.com/Masturbain/quietclock/internal/controller"
+)
+
+// Server exposes a Controller over a local Unix domain socket.
+type Server struct {
+	socketPath  string
+	socketMode  os.FileMode
+	socketGroup string
+	ctrl        *controller.Controller
+	listener    net.Listener
+}
+
+// NewServer creates a Unix socket IPC server.
+func NewServer(socketPath string, mode os.FileMode, group string, ctrl *controller.Controller) *Server {
+	return &Server{
+		socketPath:  socketPath,
+		socketMode:  mode,
+		socketGroup: group,
+		ctrl:        ctrl,
+	}
+}
+
+// ListenAndServe binds the Unix socket and serves requests until ctx is canceled.
+func (s *Server) ListenAndServe(ctx context.Context) error {
+	if err := os.MkdirAll(filepath.Dir(s.socketPath), 0o755); err != nil {
+		return fmt.Errorf("creating socket dir: %w", err)
+	}
+	_ = os.Remove(s.socketPath)
+
+	ln, err := net.Listen("unix", s.socketPath)
+	if err != nil {
+		return fmt.Errorf("listening on %s: %w", s.socketPath, err)
+	}
+	s.listener = ln
+
+	if s.socketGroup != "" {
+		if grp, err := user.LookupGroup(s.socketGroup); err == nil {
+			if gid, err := strconv.Atoi(grp.Gid); err == nil {
+				_ = os.Chown(s.socketPath, -1, gid)
+			}
+		}
+	}
+	if err := os.Chmod(s.socketPath, s.socketMode); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("chmod socket %s: %w", s.socketPath, err)
+	}
+
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close()
+		_ = os.Remove(s.socketPath)
+	}()
+
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			continue
+		}
+		go s.handleConn(conn)
+	}
+}
+
+func (s *Server) handleConn(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	sc := bufio.NewScanner(conn)
+	sc.Buffer(make([]byte, 4096), 64*1024)
+	if !sc.Scan() {
+		return
+	}
+
+	var req Request
+	var resp Response
+	if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
+		resp = Response{OK: false, Error: "invalid json: " + err.Error()}
+	} else {
+		resp = s.dispatch(req)
+	}
+
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	_, _ = conn.Write(data)
+}
+
+func (s *Server) dispatch(req Request) Response {
+	var msg string
+	switch req.Action {
+	case "status", "":
+		// Just return current status
+	case "set_profile":
+		if err := s.ctrl.SetProfile(req.Profile); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		msg = fmt.Sprintf("Switched to profile %q", req.Profile)
+	case "tune":
+		if err := s.ctrl.TuneActiveProfile(req.TempDeltaC, req.CruiseDeltaPct); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		msg = "Updated live profile tuning"
+	case "set_paused":
+		if err := s.ctrl.SetPaused(req.Paused); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		if req.Paused {
+			msg = "Paused dynamic control (stock clocks restored)"
+		} else {
+			msg = "Resumed dynamic control"
+		}
+	case "toggle_auto_battery":
+		enabled := s.ctrl.ToggleAutoBattery()
+		if enabled {
+			msg = "Auto battery profile switch enabled"
+		} else {
+			msg = "Auto battery profile switch disabled"
+		}
+	case "save_config":
+		if err := s.ctrl.SaveConfig(); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		msg = "Saved configuration to disk"
+	default:
+		return Response{OK: false, Error: fmt.Sprintf("unknown action %q", req.Action)}
+	}
+
+	st := s.ctrl.Status()
+	return Response{OK: true, Message: msg, Status: &st}
+}

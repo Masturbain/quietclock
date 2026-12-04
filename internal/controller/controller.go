@@ -1,0 +1,576 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/Masturbain/quietclock/internal/config"
+	"github.com/Masturbain/quietclock/internal/hardware"
+)
+
+// Phase describes the controller's live dynamic scaling state.
+type Phase string
+
+const (
+	PhaseCruise  Phase = "CRUISE"
+	PhaseArming  Phase = "ARMING"
+	PhaseBoost   Phase = "BOOST"
+	PhaseThermal Phase = "THERMAL"
+	PhasePaused  Phase = "PAUSED"
+)
+
+// HistoryPoint is a compact telemetry sample for TUI graphs.
+type HistoryPoint struct {
+	Timestamp  time.Time `json:"timestamp"`
+	TempC      float64   `json:"temp_c"`
+	LoadPct    float64   `json:"load_pct"`
+	AvgFreqMHz float64   `json:"avg_freq_mhz"`
+	CapFreqMHz float64   `json:"cap_freq_mhz"`
+	PowerWatts float64   `json:"power_watts"`
+	FanRPM     int       `json:"fan_rpm"`
+}
+
+// Status is the full live state returned to the TUI and CLI over IPC.
+type Status struct {
+	Version           string                    `json:"version"`
+	ActiveProfile     string                    `json:"active_profile"`
+	ProfileOrder      []string                  `json:"profile_order"`
+	Profiles          map[string]config.Profile `json:"profiles"`
+	Phase             Phase                     `json:"phase"`
+	Paused            bool                      `json:"paused"`
+	AutoBatterySwitch bool                      `json:"auto_battery_switch"`
+	BatteryProfile    string                    `json:"battery_profile"`
+	ACProfile         string                    `json:"ac_profile"`
+	PCoreCapPct       float64                   `json:"p_core_cap_pct"`
+	ECoreCapPct       float64                   `json:"e_core_cap_pct"`
+	ThermalPenaltyPct float64                   `json:"thermal_penalty_pct"`
+	SustainedLoadMS   int64                     `json:"sustained_load_ms"`
+	Telemetry         hardware.Telemetry        `json:"telemetry"`
+	History           []HistoryPoint            `json:"history"`
+	LastError         string                    `json:"last_error,omitempty"`
+	ReadOnly          bool                      `json:"read_only"`
+	DemoMode          bool                      `json:"demo_mode"`
+}
+
+type persistedState struct {
+	ActiveProfile     string `json:"active_profile"`
+	AutoBatterySwitch bool   `json:"auto_battery_switch"`
+}
+
+const maxHistoryLen = 60
+
+// Controller runs the closed-loop dynamic clock, EPP, turbo, and thermal algorithm.
+type Controller struct {
+	mu            sync.RWMutex
+	cfg           *config.Config
+	cfgPath       string
+	backend       hardware.Backend
+	version       string
+	readOnly      bool
+	demoMode      bool
+	initialSnap   hardware.Snapshot
+	hasSnap       bool
+	activeProfile string
+	lastACProfile string
+	paused        bool
+
+	phase             Phase
+	pTargetPct        float64
+	eTargetPct        float64
+	pAppliedPct       float64
+	eAppliedPct       float64
+	thermalPenaltyPct float64
+	highLoadSince     time.Time
+	lowLoadSince      time.Time
+	boostActive       bool
+	lastTick          time.Time
+	lastOnAC          *bool
+
+	telemetry hardware.Telemetry
+	history   []HistoryPoint
+	lastErr   string
+}
+
+// New creates a Controller using the given config and hardware backend.
+func New(cfg *config.Config, cfgPath string, backend hardware.Backend, version string, readOnly, demoMode bool) (*Controller, error) {
+	c := &Controller{
+		cfg:           cfg,
+		cfgPath:       cfgPath,
+		backend:       backend,
+		version:       version,
+		readOnly:      readOnly,
+		demoMode:      demoMode,
+		activeProfile: cfg.DefaultProfile,
+		lastACProfile: cfg.ACProfile,
+		phase:         PhaseCruise,
+		history:       make([]HistoryPoint, 0, maxHistoryLen),
+	}
+	if c.lastACProfile == "" {
+		c.lastACProfile = cfg.DefaultProfile
+	}
+
+	c.loadPersistedState()
+
+	if !readOnly {
+		snap, err := backend.Snapshot()
+		if err == nil {
+			c.initialSnap = snap
+			c.hasSnap = true
+		}
+	}
+
+	p := c.cfg.Profiles[c.activeProfile]
+	c.pTargetPct = p.PCoreCruisePct
+	c.eTargetPct = p.ECoreCruisePct
+	c.pAppliedPct = p.PCoreCruisePct
+	c.eAppliedPct = p.ECoreCruisePct
+
+	return c, nil
+}
+
+func (c *Controller) loadPersistedState() {
+	if c.cfg.StatePath == "" {
+		return
+	}
+	data, err := os.ReadFile(c.cfg.StatePath)
+	if err != nil {
+		return
+	}
+	var st persistedState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return
+	}
+	if _, ok := c.cfg.Profiles[st.ActiveProfile]; ok {
+		c.activeProfile = st.ActiveProfile
+	}
+	c.cfg.AutoBatterySwitch = st.AutoBatterySwitch
+}
+
+func (c *Controller) savePersistedStateLocked() {
+	if c.cfg.StatePath == "" || c.readOnly || c.demoMode {
+		return
+	}
+	st := persistedState{
+		ActiveProfile:     c.activeProfile,
+		AutoBatterySwitch: c.cfg.AutoBatterySwitch,
+	}
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(c.cfg.StatePath), 0o755)
+	_ = os.WriteFile(c.cfg.StatePath, data, 0o644)
+}
+
+// Run executes the control loop until ctx is canceled, restoring hardware on exit.
+func (c *Controller) Run(ctx context.Context) {
+	// Immediate initial tick
+	c.Step(time.Now())
+
+	interval := time.Duration(c.cfg.PollIntervalMS) * time.Millisecond
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			c.Shutdown()
+			return
+		case now := <-ticker.C:
+			c.Step(now)
+		}
+	}
+}
+
+// Shutdown restores original hardware settings if configured.
+func (c *Controller) Shutdown() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.readOnly && c.cfg.RestoreOnExit && c.hasSnap {
+		_ = c.backend.Restore(c.initialSnap)
+	}
+}
+
+// Step performs a single deterministic control tick (exported for unit tests).
+func (c *Controller) Step(now time.Time) {
+	tel, err := c.backend.ReadTelemetry()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if err != nil {
+		c.lastErr = err.Error()
+		return
+	}
+	c.lastErr = ""
+	c.telemetry = tel
+
+	dt := 0.3
+	if !c.lastTick.IsZero() {
+		dt = now.Sub(c.lastTick).Seconds()
+		if dt <= 0 || dt > 5.0 {
+			dt = float64(c.cfg.PollIntervalMS) / 1000.0
+		}
+	}
+	c.lastTick = now
+
+	// Handle AC / Battery automatic profile switching on power state transitions.
+	if c.cfg.AutoBatterySwitch && tel.Power.HasBattery {
+		if c.lastOnAC == nil {
+			v := tel.Power.OnAC
+			c.lastOnAC = &v
+			if !tel.Power.OnAC && c.cfg.BatteryProfile != "" && c.activeProfile != c.cfg.BatteryProfile {
+				if _, ok := c.cfg.Profiles[c.cfg.BatteryProfile]; ok {
+					c.switchProfileLocked(c.cfg.BatteryProfile, false)
+				}
+			}
+		} else if *c.lastOnAC != tel.Power.OnAC {
+			v := tel.Power.OnAC
+			c.lastOnAC = &v
+			if !tel.Power.OnAC && c.cfg.BatteryProfile != "" {
+				if _, ok := c.cfg.Profiles[c.cfg.BatteryProfile]; ok {
+					c.switchProfileLocked(c.cfg.BatteryProfile, false)
+				}
+			} else if tel.Power.OnAC {
+				target := c.lastACProfile
+				if target == "" {
+					target = c.cfg.ACProfile
+				}
+				if _, ok := c.cfg.Profiles[target]; ok {
+					c.switchProfileLocked(target, false)
+				}
+			}
+		}
+	}
+
+	prof := c.cfg.Profiles[c.activeProfile]
+
+	if c.paused {
+		c.phase = PhasePaused
+		c.pAppliedPct = 100
+		c.eAppliedPct = 100
+		c.thermalPenaltyPct = 0
+		c.appendHistoryLocked(tel)
+		return
+	}
+
+	// 1. Sustained-load detection (filters micro-bursts so fans don't rev on noise).
+	heavyLoad := tel.TotalLoadPct >= prof.BoostLoadPct || tel.MaxCoreLoad >= prof.SingleCoreBoostPct
+	if heavyLoad {
+		c.lowLoadSince = time.Time{}
+		if c.highLoadSince.IsZero() {
+			c.highLoadSince = now
+		}
+		elapsedMS := now.Sub(c.highLoadSince).Milliseconds()
+		if elapsedMS >= int64(prof.BoostDelayMS) {
+			c.boostActive = true
+		}
+	} else {
+		c.highLoadSince = time.Time{}
+		if c.boostActive {
+			if c.lowLoadSince.IsZero() {
+				c.lowLoadSince = now
+			}
+			if now.Sub(c.lowLoadSince).Milliseconds() >= int64(prof.CooldownDelayMS) {
+				c.boostActive = false
+			}
+		}
+	}
+
+	// 2. Smoothly ramp target P-core and E-core ceilings between Cruise and Boost.
+	wantP := prof.PCoreCruisePct
+	wantE := prof.ECoreCruisePct
+	if c.boostActive {
+		wantP = prof.PCoreBoostPct
+		wantE = prof.ECoreBoostPct
+	}
+	c.pTargetPct = rampToward(c.pTargetPct, wantP, prof.RampUpPctPerSec*dt, prof.RampDownPctPerSec*dt)
+	c.eTargetPct = rampToward(c.eTargetPct, wantE, prof.RampUpPctPerSec*dt, prof.RampDownPctPerSec*dt)
+
+	// 3. Closed-loop Thermal Envelope Guard: step down ceiling before noisy fan curve triggers.
+	temp := tel.PackageTempC
+	if temp > 0 {
+		if temp > prof.TargetTempC {
+			excess := temp - prof.TargetTempC
+			// Proportional step-down: gentle near threshold, firmer if temp climbs fast.
+			step := (2.5 + excess*1.8) * dt * 2.5
+			c.thermalPenaltyPct = math.Min(70.0, c.thermalPenaltyPct+step)
+		} else if temp < prof.TargetTempC-prof.HysteresisC {
+			// Smoothly release thermal penalty once cool enough.
+			recoverStep := 8.0 * dt
+			c.thermalPenaltyPct = math.Max(0.0, c.thermalPenaltyPct-recoverStep)
+		}
+	}
+
+	// 4. Compute effective ceilings (E-cores need less thermal penalty than P-cores).
+	c.pAppliedPct = clamp(c.pTargetPct-c.thermalPenaltyPct, prof.MinFreqPct, prof.PCoreBoostPct)
+	c.eAppliedPct = clamp(c.eTargetPct-c.thermalPenaltyPct*0.65, prof.MinFreqPct, prof.ECoreBoostPct)
+
+	// 5. Determine display phase.
+	switch {
+	case c.thermalPenaltyPct >= 2.0:
+		c.phase = PhaseThermal
+	case c.boostActive:
+		c.phase = PhaseBoost
+	case !c.highLoadSince.IsZero() && prof.BoostDelayMS > 0:
+		c.phase = PhaseArming
+	default:
+		c.phase = PhaseCruise
+	}
+
+	// 6. Apply to hardware (if writable).
+	if !c.readOnly {
+		c.applyHardwareLocked(tel, prof)
+	}
+
+	c.appendHistoryLocked(tel)
+}
+
+func (c *Controller) applyHardwareLocked(tel hardware.Telemetry, prof config.Profile) {
+	// Turbo control
+	turbo := true
+	switch prof.TurboMode {
+	case config.TurboOff:
+		turbo = false
+	case config.TurboDynamic:
+		// Disable turbo while cruising to kill micro-spike wattage, enable on sustained boost
+		// (unless heavily thermally throttled).
+		turbo = c.boostActive && c.thermalPenaltyPct < 15.0
+	case config.TurboOn:
+		turbo = true
+	}
+	if err := c.backend.SetTurbo(turbo); err != nil {
+		c.lastErr = fmt.Sprintf("set turbo: %v", err)
+	}
+
+	// EPP selection
+	epp := prof.EPP
+	if c.boostActive && prof.BoostEPP != "" && c.thermalPenaltyPct < 10.0 {
+		epp = prof.BoostEPP
+	}
+
+	// Per-core frequency ceiling & EPP
+	for _, core := range tel.Cores {
+		pct := c.pAppliedPct
+		if core.Type == hardware.CoreE {
+			pct = c.eAppliedPct
+		}
+		targetKHz := int64(float64(core.MaxFreqKHz) * (pct / 100.0))
+		if targetKHz < core.MinFreqKHz {
+			targetKHz = core.MinFreqKHz
+		}
+		if err := c.backend.SetCoreMaxFreq(core.ID, targetKHz); err != nil && c.lastErr == "" {
+			c.lastErr = fmt.Sprintf("cpu%d max freq: %v", core.ID, err)
+		}
+		if epp != "" {
+			_ = c.backend.SetCoreEPP(core.ID, epp)
+		}
+	}
+
+	// RAPL PL1 / PL2 limits (silently skipped if hardware lacks writable RAPL)
+	if prof.PL1Watts > 0 || prof.PL2Watts > 0 {
+		_ = c.backend.SetRAPLLimits(prof.PL1Watts, prof.PL2Watts)
+	}
+}
+
+func (c *Controller) appendHistoryLocked(tel hardware.Telemetry) {
+	var sumCur, sumCap float64
+	if len(tel.Cores) > 0 {
+		for _, core := range tel.Cores {
+			sumCur += float64(core.CurFreqKHz) / 1000.0
+			sumCap += float64(core.CapFreqKHz) / 1000.0
+		}
+		sumCur /= float64(len(tel.Cores))
+		sumCap /= float64(len(tel.Cores))
+	}
+	maxRPM := 0
+	for _, f := range tel.Fans {
+		if f.RPM > maxRPM {
+			maxRPM = f.RPM
+		}
+	}
+
+	pt := HistoryPoint{
+		Timestamp:  tel.Timestamp,
+		TempC:      tel.PackageTempC,
+		LoadPct:    tel.TotalLoadPct,
+		AvgFreqMHz: sumCur,
+		CapFreqMHz: sumCap,
+		PowerWatts: tel.RAPL.PowerWatts,
+		FanRPM:     maxRPM,
+	}
+	if len(c.history) >= maxHistoryLen {
+		copy(c.history, c.history[1:])
+		c.history[len(c.history)-1] = pt
+	} else {
+		c.history = append(c.history, pt)
+	}
+}
+
+// SetProfile switches the active profile immediately.
+func (c *Controller) SetProfile(name string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.cfg.Profiles[name]; !ok {
+		return fmt.Errorf("unknown profile %q", name)
+	}
+	c.switchProfileLocked(name, true)
+	return nil
+}
+
+func (c *Controller) switchProfileLocked(name string, userInitiated bool) {
+	c.activeProfile = name
+	if userInitiated && c.telemetry.Power.OnAC {
+		c.lastACProfile = name
+	}
+	p := c.cfg.Profiles[name]
+	c.pTargetPct = p.PCoreCruisePct
+	c.eTargetPct = p.ECoreCruisePct
+	c.pAppliedPct = p.PCoreCruisePct
+	c.eAppliedPct = p.ECoreCruisePct
+	c.thermalPenaltyPct = 0
+	c.boostActive = false
+	c.highLoadSince = time.Time{}
+	c.lowLoadSince = time.Time{}
+	c.paused = false
+	c.phase = PhaseCruise
+	if !c.readOnly && len(c.telemetry.Cores) > 0 {
+		c.applyHardwareLocked(c.telemetry, p)
+	}
+	c.savePersistedStateLocked()
+}
+
+// TuneActiveProfile live-adjusts target temperature or P-core cruise ceiling.
+func (c *Controller) TuneActiveProfile(tempDeltaC float64, cruiseDeltaPct float64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.cfg.Profiles[c.activeProfile]
+	if tempDeltaC != 0 {
+		p.TargetTempC = clamp(p.TargetTempC+tempDeltaC, 45, 95)
+	}
+	if cruiseDeltaPct != 0 {
+		p.PCoreCruisePct = clamp(p.PCoreCruisePct+cruiseDeltaPct, p.MinFreqPct, 100)
+		if p.PCoreBoostPct < p.PCoreCruisePct {
+			p.PCoreBoostPct = p.PCoreCruisePct
+		}
+		if !c.boostActive {
+			c.pTargetPct = p.PCoreCruisePct
+		}
+	}
+	c.cfg.Profiles[c.activeProfile] = p
+	return nil
+}
+
+// SetPaused toggles pausing dynamic control (restoring stock hardware clocks while paused).
+func (c *Controller) SetPaused(paused bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.paused == paused {
+		return nil
+	}
+	c.paused = paused
+	if paused {
+		c.phase = PhasePaused
+		if !c.readOnly && c.hasSnap {
+			_ = c.backend.Restore(c.initialSnap)
+		}
+	} else {
+		p := c.cfg.Profiles[c.activeProfile]
+		c.phase = PhaseCruise
+		c.pTargetPct = p.PCoreCruisePct
+		c.eTargetPct = p.ECoreCruisePct
+		c.thermalPenaltyPct = 0
+	}
+	return nil
+}
+
+// ToggleAutoBattery enables or disables automatic battery profile switching.
+func (c *Controller) ToggleAutoBattery() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.AutoBatterySwitch = !c.cfg.AutoBatterySwitch
+	c.savePersistedStateLocked()
+	return c.cfg.AutoBatterySwitch
+}
+
+// SaveConfig persists any live-tuned profile changes back to config.toml.
+func (c *Controller) SaveConfig() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cfgPath == "" || c.demoMode {
+		return nil
+	}
+	c.cfg.DefaultProfile = c.activeProfile
+	return c.cfg.Save(c.cfgPath)
+}
+
+// Status returns a deep-copied snapshot of the live controller state.
+func (c *Controller) Status() Status {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	profilesCopy := make(map[string]config.Profile, len(c.cfg.Profiles))
+	for k, v := range c.cfg.Profiles {
+		profilesCopy[k] = v
+	}
+	histCopy := make([]HistoryPoint, len(c.history))
+	copy(histCopy, c.history)
+
+	var sustainedMS int64
+	if !c.highLoadSince.IsZero() && !c.lastTick.IsZero() {
+		sustainedMS = c.lastTick.Sub(c.highLoadSince).Milliseconds()
+		if sustainedMS < 0 {
+			sustainedMS = 0
+		}
+	}
+
+	return Status{
+		Version:           c.version,
+		ActiveProfile:     c.activeProfile,
+		ProfileOrder:      c.cfg.ProfileNames(),
+		Profiles:          profilesCopy,
+		Phase:             c.phase,
+		Paused:            c.paused,
+		AutoBatterySwitch: c.cfg.AutoBatterySwitch,
+		BatteryProfile:    c.cfg.BatteryProfile,
+		ACProfile:         c.cfg.ACProfile,
+		PCoreCapPct:       c.pAppliedPct,
+		ECoreCapPct:       c.eAppliedPct,
+		ThermalPenaltyPct: c.thermalPenaltyPct,
+		SustainedLoadMS:   sustainedMS,
+		Telemetry:         c.telemetry,
+		History:           histCopy,
+		LastError:         c.lastErr,
+		ReadOnly:          c.readOnly,
+		DemoMode:          c.demoMode,
+	}
+}
+
+func rampToward(cur, target, maxUp, maxDown float64) float64 {
+	if target > cur {
+		if target-cur <= maxUp {
+			return target
+		}
+		return cur + maxUp
+	}
+	if cur-target <= maxDown {
+		return target
+	}
+	return cur - maxDown
+}
+
+func clamp(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

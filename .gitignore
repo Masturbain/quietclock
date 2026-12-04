@@ -1,0 +1,7 @@
+/bin/
+/dist/
+*.pkg.tar.zst
+*.pkg.tar.xz
+*.tar.gz
+src/
+pkg/

@@ -1,0 +1,20 @@
+package ipc
+
+import "github.com/Masturbain/quietclock/internal/controller"
+
+// Request is a single line-delimited JSON command sent from TUI/CLI to the daemon.
+type Request struct {
+	Action         string  `json:"action"`
+	Profile        string  `json:"profile,omitempty"`
+	TempDeltaC     float64 `json:"temp_delta_c,omitempty"`
+	CruiseDeltaPct float64 `json:"cruise_delta_pct,omitempty"`
+	Paused         bool    `json:"paused,omitempty"`
+}
+
+// Response is the daemon's JSON reply containing the updated live Status.
+type Response struct {
+	OK      bool               `json:"ok"`
+	Error   string             `json:"error,omitempty"`
+	Message string             `json:"message,omitempty"`
+	Status  *controller.Status `json:"status,omitempty"`
+}

@@ -1,0 +1,48 @@
+name: Release Arch Package
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-arch-pkg:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Go and packaging tools
+        run: pacman -Syu --noconfirm go namcap
+
+      - name: Build Arch Linux package with makepkg
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          useradd -m builder
+          mkdir -p /tmp/build
+          cp packaging/arch/PKGBUILD packaging/arch/quietclock.install /tmp/build/
+          sed -i "s/^pkgver=.*/pkgver=${VERSION}/" /tmp/build/PKGBUILD
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz" -o "/tmp/build/quietclock-${VERSION}.tar.gz"
+          SUM=$(sha256sum "/tmp/build/quietclock-${VERSION}.tar.gz" | awk '{print $1}')
+          sed -i "s/^sha256sums=.*/sha256sums=('${SUM}')/" /tmp/build/PKGBUILD
+          chown -R builder:builder /tmp/build
+          su - builder -c "cd /tmp/build && makepkg -f --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          namcap /tmp/build/quietclock-*.pkg.tar.zst || true
+          mkdir -p dist
+          cp /tmp/build/quietclock-*.pkg.tar.zst /tmp/build/PKGBUILD /tmp/build/.SRCINFO /tmp/build/quietclock.install dist/
+          (cd dist && sha256sum quietclock-*.pkg.tar.zst > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/quietclock-*.pkg.tar.zst
+            dist/PKGBUILD
+            dist/.SRCINFO
+            dist/quietclock.install
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
