@@ -1,6 +1,6 @@
 pkgbase = quietclock
-	pkgdesc = Dynamic CPU frequency, EPP, and thermal/RAPL controller with TUI and systemd service to keep Linux laptops quiet
-	pkgver = 1.0.0
+	pkgdesc = Dynamic CPU frequency, EPP, thermal/RAPL, and direct fan speed controller with TUI and systemd service
+	pkgver = 1.1.0
 	pkgrel = 1
 	url = https://github.com/Masturbain/quietclock
 	install = quietclock.install
@@ -9,8 +9,10 @@ pkgbase = quietclock
 	license = MIT
 	makedepends = go>=1.22
 	optdepends = lm_sensors: optional hardware sensor utilities
+	optdepends = nbfc-linux: community laptop EC fan register database for quietclock fan import-nbfc
+	options = !debug
 	backup = etc/quietclock/config.toml
-	source = quietclock-1.0.0.tar.gz::https://github.com/Masturbain/quietclock/archive/refs/tags/v1.0.0.tar.gz
-	sha256sums = d9491b3bc2d5a0effd3e37e6880412287a58048bd648c1e999b54a80076553e2
+	source = quietclock-1.1.0.tar.gz::https://github.com/Masturbain/quietclock/archive/refs/tags/v1.1.0.tar.gz
+	sha256sums = ba5b7f1a695af7510b2c271852c9942dbaea53d39fa34c9022907ea00fdfd6c1
 
 pkgname = quietclock
