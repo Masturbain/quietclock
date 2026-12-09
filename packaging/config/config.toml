@@ -20,7 +20,7 @@ ac_profile = "quiet"
 # Direct multi-backend fan control & thermal safety settings
 [fan]
 enabled = true
-# backend: "auto", "hwmon", "thinkpad", "acpi", "ec", "platform", or "none"
+# backend: "auto", "hwmon", "tuxedo_io", "clevo_acpi", "clevo_ec", "thinkpad", "acpi", "ec", "platform", or "none"
 backend = "auto"
 # Automatically sync /sys/firmware/acpi/platform_profile with the active profile
 sync_platform_profile = true

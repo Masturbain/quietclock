@@ -82,6 +82,7 @@ type Telemetry struct {
 	CPUModel     string         `json:"cpu_model"`
 	IsHybrid     bool           `json:"is_hybrid"`
 	PackageTempC float64        `json:"package_temp_c"`
+	GPUTempC     float64        `json:"gpu_temp_c,omitempty"`
 	TempSource   string         `json:"temp_source"`
 	TotalLoadPct float64        `json:"total_load_pct"`
 	MaxCoreLoad  float64        `json:"max_core_load"`
@@ -531,8 +532,8 @@ func (b *LinuxBackend) ReadTelemetry() (Telemetry, error) {
 		})
 	}
 
-	// Fan sensors and fan control status
-	t.Fans, t.FanControl = b.readFanTelemetry()
+	// Fan sensors, optional dGPU temp, and fan control status
+	t.Fans, t.GPUTempC, t.FanControl = b.readFanTelemetry()
 
 	// AC / Battery
 	t.Power = b.readPowerSupply()

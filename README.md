@@ -14,13 +14,14 @@ QuietClock eliminates constant fan noise **without sacrificing sustained CPU per
 
 1. **Anti-Spike Cruise Ceiling (`CRUISE` / `ARMING`)**: Holds P-cores and E-cores at a whisper-quiet cruise ceiling during idle and brief micro-bursts (under `boost_delay_ms`), preventing brief power spikes from heating the die.
 2. **Sustained-Load Smart Boost (`BOOST`)**: Tracks both overall CPU utilization and peak single-core load. When a real workload lasts longer than `boost_delay_ms` (e.g., compiling, rendering, gaming), QuietClock smoothly ramps P-core and E-core ceilings upward and dynamically enables Turbo & higher EPP so real performance stays snappy.
-3. **Closed-Loop Thermal Envelope Guard (`THERMAL` / `EMERGENCY`)**: Continuously monitors CPU package temperature (`coretemp` / `x86_pkg_temp` / `k10temp`) and trims frequency ceilings right before your thermal limit. Above `critical_temp_c` / `emergency_temp_c`, thermal safety automatically overrides `fan_max_pct` and ramps fans up to 100% — and always restores BIOS auto mode on pause, exit, or sensor failure.
+3. **Closed-Loop Thermal Envelope Guard (`THERMAL` / `EMERGENCY`)**: Continuously monitors CPU package temperature (`coretemp` / `x86_pkg_temp` / `k10temp`) plus dGPU temperature (on Clevo/TUXEDO dual-fan ECs) and trims frequency ceilings right before your thermal limit. Above `critical_temp_c` / `emergency_temp_c`, thermal safety automatically overrides `fan_max_pct` and ramps fans up to 100% — and always restores BIOS auto mode on pause, exit, or sensor failure.
 4. **Multi-Backend Direct Fan Control & ACPI Policy Sync**:
+   - **Clevo / TUXEDO / MEDION Erazer / Tongfang (`tuxedo_io`, `clevo_acpi`, `clevo_ec`)**: Native support for `tuxedo-drivers` (`/dev/tuxedo_io`), `clevo_acpi` sysfs, **and a built-in zero-DKMS `clevo_ec` backend** (`/dev/port` I/O `0x66`/`0x62` EC cmd `0x99`) with synchronized dual-fan (CPU + GPU) speed control, stall-free minimum duty shaping, and GPU thermal safety protection out of the box.
    - **`hwmon` PWM**: Direct `pwm*` / `pwm*_enable` fan duty-cycle control (including Dell `dell_smm` write-only enable quirk; excludes GPU-only drivers).
    - **ThinkPad ACPI**: Direct `/proc/acpi/ibm/fan` (`level 0..7` / `auto`) control.
    - **ACPI Cooling Devices**: `/sys/class/thermal/cooling_device*` fan step control.
    - **Direct EC Registers (NBFC-compatible)**: Opt-in direct `/sys/kernel/debug/ec/ec0/io` (`ec_sys`) or `/dev/ec` (`acpi_ec`) register control for laptops whose BIOS/EC hides standard `hwmon` sensors — with one-command `nbfc-linux` JSON import!
-   - **ACPI Platform Profile Sync**: Automatically syncs `/sys/firmware/acpi/platform_profile` (and `asus-nb-wmi` thermal policy) with your active QuietClock profile (`low-power`, `quiet`, `balanced`, `performance`) so the EC's own fan table shifts into quiet mode even when direct PWM registers are firmware-locked.
+   - **ACPI Platform Profile Sync**: Automatically syncs `/sys/firmware/acpi/platform_profile` (and `asus-nb-wmi` / `tuxedo_io` ODM policies) with your active QuietClock profile (`low-power`, `quiet`, `balanced`, `performance`) so the EC's own fan table shifts into quiet mode even when direct PWM registers are firmware-locked.
 
 ---
 
@@ -46,8 +47,15 @@ Many modern laptops hide fan sensors from standard `hwmon` by default. Run:
 sudo quietclock probe
 ```
 
-`quietclock probe` inspects your DMI laptop model, `hwmon` PWM nodes, `/proc/acpi/ibm/fan`, ACPI cooling devices, `/sys/firmware/acpi/platform_profile`, and `ec_sys` / `/dev/ec`, and prints exact commands for your laptop:
+`quietclock probe` inspects your DMI laptop model, Clevo/Tongfang WMI UUIDs, `tuxedo_io`, `clevo_acpi`, `hwmon` PWM nodes, `/proc/acpi/ibm/fan`, ACPI cooling devices, `/sys/firmware/acpi/platform_profile`, and `ec_sys` / `/dev/ec`, and prints exact commands for your laptop:
 
+- **MEDION Erazer / Clevo / TUXEDO / Tongfang** (e.g., MEDION Deputy P60, XMG, Schenker, PC Specialist):
+  - **Zero-DKMS out of the box**: When `quietclock.service` runs as root (or under `sudo quietclock probe`), QuietClock automatically detects the Clevo WMI hardware signature and enables the built-in `clevo_ec` backend (`/dev/port` EC cmd `0x99`) for simultaneous CPU + GPU fan speed control and GPU temperature monitoring.
+  - **Optional kernel driver** (if Secure Boot / kernel lockdown blocks `/dev/port` or you prefer kernel-mediated ioctl control + WMI ODM profiles):
+    ```bash
+    yay -S tuxedo-drivers-dkms linux-headers
+    sudo modprobe tuxedo_io
+    ```
 - **ThinkPad**:
   ```bash
   echo 'options thinkpad_acpi fan_control=1' | sudo tee /etc/modprobe.d/thinkpad_acpi.conf
@@ -79,8 +87,8 @@ sudo quietclock probe
 Download the `.pkg.tar.zst` package from the [latest release](https://github.com/Masturbain/quietclock/releases/latest) and install with `pacman`:
 
 ```bash
-curl -LO https://github.com/Masturbain/quietclock/releases/download/v1.1.0/quietclock-1.1.0-1-x86_64.pkg.tar.zst
-sudo pacman -U quietclock-1.1.0-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/Masturbain/quietclock/releases/download/v1.2.0/quietclock-1.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U quietclock-1.2.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Option 2: Build locally with `makepkg`

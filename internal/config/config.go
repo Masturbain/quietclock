@@ -496,9 +496,9 @@ func validateFanConfig(f *FanConfig) error {
 		f.Backend = "auto"
 	}
 	switch f.Backend {
-	case "auto", "hwmon", "thinkpad", "acpi", "ec", "platform", "none":
+	case "auto", "tuxedo_io", "clevo_acpi", "clevo_ec", "hwmon", "thinkpad", "acpi", "ec", "platform", "none":
 	default:
-		return fmt.Errorf("invalid fan.backend %q (expected auto, hwmon, thinkpad, acpi, ec, platform, or none)", f.Backend)
+		return fmt.Errorf("invalid fan.backend %q (expected auto, tuxedo_io, clevo_acpi, clevo_ec, hwmon, thinkpad, acpi, ec, platform, or none)", f.Backend)
 	}
 	if f.HysteresisC <= 0 {
 		f.HysteresisC = 4.0

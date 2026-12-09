@@ -20,16 +20,19 @@ const (
 
 // FanSnapshot captures pre-existing fan/platform state for safe restoration.
 type FanSnapshot struct {
-	HasPlatformProfile bool
-	PlatformProfile    string
-	AsusPolicyPath     string
-	AsusPolicyVal      string
-	HwmonEnables       map[string]string
-	HwmonPWMs          map[string]string
-	HasThinkPad        bool
-	ThinkPadLevel      string
-	ACPICoolStates     map[string]int64
-	ECNeedsReset       bool
+	HasPlatformProfile  bool
+	PlatformProfile     string
+	AsusPolicyPath      string
+	AsusPolicyVal       string
+	HwmonEnables        map[string]string
+	HwmonPWMs           map[string]string
+	HasThinkPad         bool
+	ThinkPadLevel       string
+	ACPICoolStates      map[string]int64
+	ECNeedsReset        bool
+	TuxedoNeedsReset    bool
+	ClevoACPINeedsReset bool
+	ClevoECNeedsReset   bool
 }
 
 type hwmonFan struct {
@@ -78,9 +81,14 @@ type ecFanRuntime struct {
 }
 
 type fanManager struct {
-	activeBackend string // "ec", "hwmon", "thinkpad", "acpi", "platform", "none"
+	activeBackend string // "ec", "tuxedo_io", "clevo_acpi", "hwmon", "thinkpad", "acpi", "clevo_ec", "platform", "none"
 	directControl bool
 	hint          string
+
+	// Clevo / Tongfang hardware identity
+	clevoConfirmedWMI bool
+	clevoDMIMatch     bool
+	clevoDetail       string
 
 	// ACPI platform profile / vendor policy
 	platformPath        string
@@ -93,10 +101,13 @@ type fanManager struct {
 	lastAsusPolicy      string
 
 	// Backends
-	ec       *ecFanRuntime
-	hwmons   []*hwmonFan
-	thinkpad *thinkPadFan
-	acpiFans []*acpiCoolingFan
+	ec        *ecFanRuntime
+	tuxedoIO  *tuxedoIODriver
+	clevoACPI *clevoACPIDriver
+	clevoEC   *clevoECDriver
+	hwmons    []*hwmonFan
+	thinkpad  *thinkPadFan
+	acpiFans  []*acpiCoolingFan
 }
 
 var gpuHwmonDrivers = map[string]bool{
@@ -111,14 +122,84 @@ func (b *LinuxBackend) discoverFans() {
 		activeBackend: "none",
 	}
 
+	m.clevoConfirmedWMI, m.clevoDMIMatch, m.clevoDetail = detectClevoHardware(b.sysRoot)
 	b.discoverPlatformProfile(m)
 	b.discoverECFans(m)
+	b.discoverTuxedoIO(m)
+	b.discoverClevoACPI(m)
 	b.discoverHwmonFans(m)
 	b.discoverThinkPadFan(m)
 	b.discoverACPICoolingFans(m)
+	b.discoverClevoEC(m)
 
 	b.selectFanBackend(m)
 	b.fanMgr = m
+}
+
+func (b *LinuxBackend) discoverTuxedoIO(m *fanManager) {
+	if !b.fanCfg.Enabled || b.fanCfg.Backend == "none" {
+		return
+	}
+	// Only probe /dev/tuxedo_io & /dev/clevo_io when running against real /sys
+	if b.sysRoot != "/sys" {
+		return
+	}
+	drv, hint := discoverTuxedoIOWithOpener([]string{"/dev/tuxedo_io", "/dev/clevo_io"}, m.clevoConfirmedWMI || m.clevoDMIMatch, defaultTuxedoOpener)
+	if drv != nil {
+		m.tuxedoIO = drv
+	} else if hint != "" && m.hint == "" {
+		m.hint = hint
+	}
+}
+
+func (b *LinuxBackend) discoverClevoACPI(m *fanManager) {
+	if !b.fanCfg.Enabled || b.fanCfg.Backend == "none" {
+		return
+	}
+	m.clevoACPI = discoverClevoACPI(b.sysRoot)
+}
+
+func (b *LinuxBackend) discoverClevoEC(m *fanManager) {
+	if !b.fanCfg.Enabled || b.fanCfg.Backend == "none" {
+		return
+	}
+	if b.sysRoot != "/sys" {
+		return
+	}
+	forced := b.fanCfg.Backend == "clevo_ec"
+	if !forced {
+		if b.fanCfg.Backend != "" && b.fanCfg.Backend != "auto" {
+			return
+		}
+		if !m.clevoConfirmedWMI {
+			return
+		}
+		// Avoid touching /dev/port if a kernel module backend already handles fans
+		if (m.tuxedoIO != nil && m.tuxedoIO.writable) || (m.clevoACPI != nil && m.clevoACPI.writable) {
+			return
+		}
+		for _, h := range m.hwmons {
+			if h.writable {
+				return
+			}
+		}
+	}
+
+	var coretempC float64
+	if b.tempPath != "" {
+		if milli, err := readInt64File(b.tempPath); err == nil && milli > 0 {
+			coretempC = float64(milli) / 1000.0
+		}
+	}
+
+	drv, hint := discoverClevoECWithPorts(b.sysRoot, coretempC, m.clevoConfirmedWMI, forced, func() (portIO, error) {
+		return openDevPort("/dev/port")
+	})
+	if drv != nil {
+		m.clevoEC = drv
+	} else if hint != "" && m.hint == "" {
+		m.hint = hint
+	}
 }
 
 func (b *LinuxBackend) discoverPlatformProfile(m *fanManager) {
@@ -417,6 +498,9 @@ func (b *LinuxBackend) selectFanBackend(m *fanManager) {
 		}
 	}
 	hasWritableEC := m.ec != nil && m.ec.writable
+	hasWritableTuxedo := m.tuxedoIO != nil && m.tuxedoIO.writable
+	hasWritableClevoACPI := m.clevoACPI != nil && m.clevoACPI.writable
+	hasWritableClevoEC := m.clevoEC != nil && m.clevoEC.writable
 	hasWritableTP := m.thinkpad != nil && m.thinkpad.writable
 	hasWritablePlatform := (m.platformPath != "" && m.platformWritable) || (m.asusPolicyPath != "" && m.asusPolicyWritable)
 
@@ -425,6 +509,18 @@ func (b *LinuxBackend) selectFanBackend(m *fanManager) {
 		case "ec":
 			if hasWritableEC {
 				m.activeBackend = "ec"
+				m.directControl = true
+				return true
+			}
+		case "tuxedo_io":
+			if hasWritableTuxedo {
+				m.activeBackend = "tuxedo_io"
+				m.directControl = true
+				return true
+			}
+		case "clevo_acpi":
+			if hasWritableClevoACPI {
+				m.activeBackend = "clevo_acpi"
 				m.directControl = true
 				return true
 			}
@@ -446,6 +542,12 @@ func (b *LinuxBackend) selectFanBackend(m *fanManager) {
 				m.directControl = true
 				return true
 			}
+		case "clevo_ec":
+			if hasWritableClevoEC {
+				m.activeBackend = "clevo_ec"
+				m.directControl = true
+				return true
+			}
 		case "platform":
 			if hasWritablePlatform {
 				m.activeBackend = "platform"
@@ -458,10 +560,10 @@ func (b *LinuxBackend) selectFanBackend(m *fanManager) {
 
 	if b.fanCfg.Backend != "" && b.fanCfg.Backend != "auto" {
 		if !pick(b.fanCfg.Backend) && m.hint == "" {
-			m.hint = fmt.Sprintf("Requested fan backend %q unavailable or not writable; run 'quietclock probe'", b.fanCfg.Backend)
+			m.hint = fmt.Sprintf("Requested fan backend %q unavailable or not writable; run 'sudo quietclock probe'", b.fanCfg.Backend)
 		}
 	} else {
-		for _, cand := range []string{"ec", "hwmon", "thinkpad", "acpi", "platform"} {
+		for _, cand := range []string{"ec", "tuxedo_io", "clevo_acpi", "hwmon", "thinkpad", "acpi", "clevo_ec", "platform"} {
 			if pick(cand) {
 				break
 			}
@@ -470,6 +572,8 @@ func (b *LinuxBackend) selectFanBackend(m *fanManager) {
 
 	if !m.directControl && m.hint == "" {
 		switch {
+		case m.clevoConfirmedWMI || m.clevoDMIMatch:
+			m.hint = "Clevo chassis detected; run 'sudo quietclock probe' or install 'tuxedo-drivers-dkms'"
 		case m.thinkpad != nil && !m.thinkpad.hasCommands:
 			m.hint = "ThinkPad fan readable; enable write control via 'options thinkpad_acpi fan_control=1'"
 		case m.activeBackend == "platform":
@@ -480,15 +584,17 @@ func (b *LinuxBackend) selectFanBackend(m *fanManager) {
 	}
 }
 
-func (b *LinuxBackend) readFanTelemetry() ([]FanReading, FanControlInfo) {
+func (b *LinuxBackend) readFanTelemetry() ([]FanReading, float64, FanControlInfo) {
 	m := b.fanMgr
 	if m == nil {
-		return nil, FanControlInfo{Backend: "none"}
+		return nil, 0, FanControlInfo{Backend: "none"}
 	}
 
 	var fans []FanReading
+	var gpuTempC float64
+	now := time.Now()
 
-	// 1. EC fans
+	// 1. EC (NBFC) fans
 	if m.ec != nil && m.ec.readable {
 		for _, f := range m.ec.cfg.Fans {
 			words := f.ReadWords || m.ec.cfg.ReadWriteWords
@@ -508,7 +614,21 @@ func (b *LinuxBackend) readFanTelemetry() ([]FanReading, FanControlInfo) {
 		}
 	}
 
-	// 2. hwmon fans & PWMs
+	// 2. tuxedo_io (Clevo/Uniwill WMI ioctls)
+	if m.tuxedoIO != nil {
+		tFans, gTemp := m.tuxedoIO.readFans()
+		fans = append(fans, tFans...)
+		if gTemp > gpuTempC {
+			gpuTempC = gTemp
+		}
+	}
+
+	// 3. clevo_acpi sysfs fans
+	if m.clevoACPI != nil {
+		fans = append(fans, m.clevoACPI.readFans()...)
+	}
+
+	// 4. hwmon fans & PWMs
 	for _, h := range m.hwmons {
 		rpm := -1
 		if h.rpmPath != "" {
@@ -540,7 +660,7 @@ func (b *LinuxBackend) readFanTelemetry() ([]FanReading, FanControlInfo) {
 		}
 	}
 
-	// 3. ThinkPad ACPI fan
+	// 5. ThinkPad ACPI fan
 	if m.thinkpad != nil {
 		if rpm, pct, manual, ok := parseThinkPadFan(m.thinkpad.path); ok {
 			fans = append(fans, FanReading{
@@ -554,7 +674,7 @@ func (b *LinuxBackend) readFanTelemetry() ([]FanReading, FanControlInfo) {
 		}
 	}
 
-	// 4. ACPI cooling device fans
+	// 6. ACPI cooling device fans
 	for _, a := range m.acpiFans {
 		cur, err := readInt64File(a.curPath)
 		pct := -1.0
@@ -571,7 +691,19 @@ func (b *LinuxBackend) readFanTelemetry() ([]FanReading, FanControlInfo) {
 		})
 	}
 
+	// 7. Zero-DKMS Clevo EC port I/O fans (only when active)
+	if m.clevoEC != nil {
+		cFans, gTemp := m.clevoEC.readFans(now)
+		fans = append(fans, cFans...)
+		if gTemp > gpuTempC {
+			gpuTempC = gTemp
+		}
+	}
+
 	curProfile := ""
+	platformAvail := m.platformPath != "" || m.asusPolicyPath != ""
+	choices := append([]string(nil), m.platformChoices...)
+
 	if m.platformPath != "" {
 		curProfile = strings.TrimSpace(readStringFile(m.platformPath))
 	} else if m.asusPolicyPath != "" {
@@ -583,18 +715,22 @@ func (b *LinuxBackend) readFanTelemetry() ([]FanReading, FanControlInfo) {
 		case "1":
 			curProfile = "performance"
 		}
+	} else if m.tuxedoIO != nil && m.tuxedoIO.writable && m.tuxedoIO.isClevo {
+		platformAvail = true
+		curProfile = m.tuxedoIO.lastProfile
+		choices = []string{"low-power", "quiet", "balanced", "performance"}
 	}
 
 	info := FanControlInfo{
 		Backend:                m.activeBackend,
 		DirectControl:          m.directControl,
 		FanCount:               len(fans),
-		PlatformProfileAvail:   m.platformPath != "" || m.asusPolicyPath != "",
+		PlatformProfileAvail:   platformAvail,
 		PlatformProfile:        curProfile,
-		PlatformProfileChoices: append([]string(nil), m.platformChoices...),
+		PlatformProfileChoices: choices,
 		Hint:                   m.hint,
 	}
-	return fans, info
+	return fans, gpuTempC, info
 }
 
 // SetFanSpeed sets the active direct fan controller to pct% (0..100).
@@ -613,12 +749,18 @@ func (b *LinuxBackend) SetFanSpeed(pct float64) error {
 	switch m.activeBackend {
 	case "ec":
 		return b.setECFanSpeedLocked(m.ec, pct, now)
+	case "tuxedo_io":
+		return m.tuxedoIO.setSpeed(pct, now)
+	case "clevo_acpi":
+		return m.clevoACPI.setSpeed(pct, now)
 	case "hwmon":
 		return b.setHwmonFanSpeedLocked(m.hwmons, pct, now)
 	case "thinkpad":
 		return b.setThinkPadFanSpeedLocked(m.thinkpad, pct, now)
 	case "acpi":
 		return b.setACPICoolingSpeedLocked(m.acpiFans, pct, now)
+	case "clevo_ec":
+		return m.clevoEC.setSpeed(pct, now)
 	default:
 		return nil
 	}
@@ -638,6 +780,14 @@ func (b *LinuxBackend) SetFanAuto() error {
 	case "ec":
 		if err := b.resetECFansLocked(m.ec); err != nil {
 			firstErr = err
+		}
+	case "tuxedo_io":
+		if m.tuxedoIO != nil {
+			firstErr = m.tuxedoIO.setAuto()
+		}
+	case "clevo_acpi":
+		if m.clevoACPI != nil {
+			firstErr = m.clevoACPI.setAuto()
 		}
 	case "hwmon":
 		for _, h := range m.hwmons {
@@ -671,11 +821,15 @@ func (b *LinuxBackend) SetFanAuto() error {
 			a.manualActive = false
 			a.lastState = -1
 		}
+	case "clevo_ec":
+		if m.clevoEC != nil {
+			firstErr = m.clevoEC.setAuto()
+		}
 	}
 	return firstErr
 }
 
-// SetPlatformProfile sets /sys/firmware/acpi/platform_profile (or ASUS WMI policy)
+// SetPlatformProfile sets /sys/firmware/acpi/platform_profile (or ASUS/Clevo WMI policy)
 // to the closest matching choice for preferred ("low-power", "quiet", "balanced", "performance").
 func (b *LinuxBackend) SetPlatformProfile(preferred string) (string, error) {
 	b.mu.Lock()
@@ -723,6 +877,10 @@ func (b *LinuxBackend) SetPlatformProfile(preferred string) (string, error) {
 		}
 		m.lastAsusPolicy = val
 		return label, nil
+	}
+
+	if m.tuxedoIO != nil && m.tuxedoIO.writable && m.tuxedoIO.isClevo {
+		return m.tuxedoIO.setPerfProfile(preferred)
 	}
 
 	return "", nil
@@ -829,6 +987,15 @@ func (b *LinuxBackend) snapshotFansLocked() FanSnapshot {
 	if m.ec != nil && m.ec.writable {
 		snap.ECNeedsReset = true
 	}
+	if m.tuxedoIO != nil && m.tuxedoIO.writable {
+		snap.TuxedoNeedsReset = true
+	}
+	if m.clevoACPI != nil && m.clevoACPI.writable {
+		snap.ClevoACPINeedsReset = true
+	}
+	if m.clevoEC != nil && m.clevoEC.writable {
+		snap.ClevoECNeedsReset = true
+	}
 
 	return snap
 }
@@ -905,6 +1072,21 @@ func (b *LinuxBackend) restoreFans(snap FanSnapshot) error {
 
 	if snap.ECNeedsReset && m.ec != nil {
 		if err := b.resetECFansLocked(m.ec); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if snap.TuxedoNeedsReset && m.tuxedoIO != nil {
+		if err := m.tuxedoIO.setAuto(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if snap.ClevoACPINeedsReset && m.clevoACPI != nil {
+		if err := m.clevoACPI.setAuto(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if snap.ClevoECNeedsReset && m.clevoEC != nil {
+		if err := m.clevoEC.setAuto(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

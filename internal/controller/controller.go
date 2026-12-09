@@ -363,8 +363,11 @@ func (c *Controller) Step(now time.Time) {
 }
 
 func (c *Controller) stepFanControlLocked(tel hardware.Telemetry, prof config.Profile, dt float64) {
-	temp := tel.PackageTempC
-	if temp <= 0 {
+	effectiveTemp := tel.PackageTempC
+	if tel.GPUTempC > effectiveTemp && tel.GPUTempC <= 115 {
+		effectiveTemp = tel.GPUTempC
+	}
+	if effectiveTemp <= 0 {
 		c.badTempTicks++
 		if c.badTempTicks >= 10 {
 			c.fanEmergency = false
@@ -381,12 +384,12 @@ func (c *Controller) stepFanControlLocked(tel hardware.Telemetry, prof config.Pr
 
 	// Asymmetric thermal filter: responds smoothly on heat-up, resists rapid spin-down hunting.
 	if c.fanFilteredTempC <= 0 {
-		c.fanFilteredTempC = temp
-	} else if temp > c.fanFilteredTempC {
+		c.fanFilteredTempC = effectiveTemp
+	} else if effectiveTemp > c.fanFilteredTempC {
 		alpha := clamp(dt/1.5, 0.15, 0.6)
-		c.fanFilteredTempC += (temp - c.fanFilteredTempC) * alpha
-	} else if temp < c.fanFilteredTempC-c.cfg.Fan.HysteresisC {
-		targetFilt := temp + c.cfg.Fan.HysteresisC*0.5
+		c.fanFilteredTempC += (effectiveTemp - c.fanFilteredTempC) * alpha
+	} else if effectiveTemp < c.fanFilteredTempC-c.cfg.Fan.HysteresisC {
+		targetFilt := effectiveTemp + c.cfg.Fan.HysteresisC*0.5
 		alpha := clamp(dt/2.0, 0.12, 0.5)
 		c.fanFilteredTempC += (targetFilt - c.fanFilteredTempC) * alpha
 	}
@@ -403,8 +406,8 @@ func (c *Controller) stepFanControlLocked(tel hardware.Telemetry, prof config.Pr
 	// Emergency thermal override (non-negotiable safety net).
 	emergTemp := c.cfg.Fan.EmergencyTempC
 	critTemp := c.cfg.Fan.CriticalTempC
-	enterEmerg := temp >= emergTemp
-	stayEmerg := c.fanEmergency && temp > emergTemp-5.0
+	enterEmerg := effectiveTemp >= emergTemp
+	stayEmerg := c.fanEmergency && effectiveTemp > emergTemp-5.0
 	if enterEmerg || stayEmerg {
 		c.fanEmergency = true
 		c.fanTargetPct = 100
@@ -430,14 +433,14 @@ func (c *Controller) stepFanControlLocked(tel hardware.Telemetry, prof config.Pr
 	}
 
 	// Critical zone: linearly ramp past profile fan_max_pct up to 100%.
-	if temp >= critTemp {
+	if effectiveTemp >= critTemp {
 		basePct := clamp(evalFanCurve(prof.FanCurve, c.fanFilteredTempC), prof.FanMinPct, prof.FanMaxPct)
 		if prof.FanMode == config.FanModeFixed {
 			basePct = clamp(prof.FanFixedPct, prof.FanMinPct, prof.FanMaxPct)
 		} else if prof.FanMode == config.FanModeAuto {
 			basePct = 50.0
 		}
-		ratio := clamp((temp-critTemp)/math.Max(1.0, emergTemp-critTemp), 0, 1)
+		ratio := clamp((effectiveTemp-critTemp)/math.Max(1.0, emergTemp-critTemp), 0, 1)
 		c.fanTargetPct = clamp(basePct+ratio*(100.0-basePct), 0, 100)
 		c.fanAppliedPct = rampToward(c.fanAppliedPct, c.fanTargetPct, c.cfg.Fan.RampUpPctPerSec*dt, c.cfg.Fan.RampDownPctPerSec*dt)
 		if !c.readOnly {

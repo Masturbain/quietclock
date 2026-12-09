@@ -690,6 +690,11 @@ func renderFanControlLine(st controller.Status, fc hardware.FanControlInfo, prof
 		styleMuted.Render("Backend:"),
 		styleBold.Render(backend))
 
+	if st.Telemetry.GPUTempC > 0 {
+		gpuColor := tempColor(st.Telemetry.GPUTempC, prof.TargetTempC+5)
+		line += "  " + styleMuted.Render("GPU: ") + lipgloss.NewStyle().Bold(true).Foreground(gpuColor).Render(fmt.Sprintf("%.0f°C", st.Telemetry.GPUTempC))
+	}
+
 	if fc.PlatformProfileAvail && fc.DirectControl {
 		active := st.FanPlatformActive
 		if active == "" {

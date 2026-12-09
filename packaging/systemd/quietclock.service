@@ -24,7 +24,7 @@ ProtectSystem=strict
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
-ReadWritePaths=-/sys/devices -/sys/class/hwmon -/sys/class/thermal -/sys/class/powercap -/sys/firmware/acpi -/sys/class/platform-profile -/sys/kernel/debug/ec -/proc/acpi/ibm /run/quietclock /var/lib/quietclock /etc/quietclock
+ReadWritePaths=-/sys/devices -/sys/class/hwmon -/sys/class/thermal -/sys/class/powercap -/sys/firmware/acpi -/sys/class/platform-profile -/sys/kernel/debug/ec -/sys/class/leds -/proc/acpi/ibm -/dev/tuxedo_io -/dev/clevo_io -/dev/port /run/quietclock /var/lib/quietclock /etc/quietclock
 
 [Install]
 WantedBy=multi-user.target

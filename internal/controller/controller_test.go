@@ -334,3 +334,68 @@ func TestFanModeCycleAndSetMax(t *testing.T) {
 		t.Fatalf("expected fixed 60%% fan applied, got mode=%s applied=%.1f", st.FanMode, st.FanAppliedPct)
 	}
 }
+
+type gpuTempBackend struct {
+	*hardware.MockBackend
+	gpuTempC float64
+}
+
+func (g *gpuTempBackend) ReadTelemetry() (hardware.Telemetry, error) {
+	tel, err := g.MockBackend.ReadTelemetry()
+	tel.GPUTempC = g.gpuTempC
+	return tel, err
+}
+
+func TestGPUTempDrivesFanSafetyAndCurve(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DefaultProfile = "silent" // FanMaxPct = 25%
+	cfg.StatePath = ""
+	mock := hardware.NewMockBackend(false)
+	mock.ManualTempC = 42.0 // CPU package stays cool
+
+	gb := &gpuTempBackend{MockBackend: mock, gpuTempC: 40.0}
+	ctrl, err := New(cfg, "", gb, "test", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	// 1. Hot GPU (75C) with cool CPU (42C) drives silent fan curve up to cap (25%)
+	gb.gpuTempC = 75.0
+	for i := 0; i < 12; i++ {
+		ctrl.Step(now.Add(time.Duration(i*500) * time.Millisecond))
+	}
+	st := ctrl.Status()
+	if st.FanTargetPct < 20 {
+		t.Fatalf("expected GPU temp 75C to drive fan target near silent max 25%%, got %.1f%%", st.FanTargetPct)
+	}
+
+	// 2. GPU hits critical zone (89.5C >= 88C) -> bypasses silent FanMaxPct=25%
+	gb.gpuTempC = 89.5
+	for i := 12; i < 20; i++ {
+		ctrl.Step(now.Add(time.Duration(i*500) * time.Millisecond))
+	}
+	st = ctrl.Status()
+	if st.FanTargetPct <= 25 {
+		t.Fatalf("expected GPU critical temp 89.5C to bypass silent FanMaxPct=25%%, got %.1f%%", st.FanTargetPct)
+	}
+
+	// 3. GPU hits emergency zone (94C >= 92C) -> 100% emergency override
+	gb.gpuTempC = 94.0
+	ctrl.Step(now.Add(10 * time.Second))
+	st = ctrl.Status()
+	if !st.FanEmergency || st.Phase != PhaseEmergency || st.FanAppliedPct != 100 || mock.FanTargetPct != 100 {
+		t.Fatalf("expected GPU emergency 100%% fan & PhaseEmergency, got phase=%s emerg=%v fan=%.1f mockFan=%.1f",
+			st.Phase, st.FanEmergency, st.FanAppliedPct, mock.FanTargetPct)
+	}
+
+	// 4. Bogus GPU temp (> 115C sanity cutoff) is ignored, falling back to cool CPU 42C
+	gb.gpuTempC = 199.0
+	ctrl.Step(now.Add(11 * time.Second))
+	st = ctrl.Status()
+	if st.FanEmergency || st.Phase == PhaseEmergency {
+		t.Fatalf("expected bogus >115C GPU reading to be ignored and emergency cleared at CPU 42C, got phase=%s emerg=%v",
+			st.Phase, st.FanEmergency)
+	}
+}
+

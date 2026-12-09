@@ -27,34 +27,42 @@ type HwmonProbeEntry struct {
 
 // ProbeReport summarizes all hardware sensors, fan interfaces, kernel modules, and unlock steps.
 type ProbeReport struct {
-	Vendor          string             `json:"vendor"`
-	ProductName     string             `json:"product_name"`
-	ProductFamily   string             `json:"product_family"`
-	BIOSVersion     string             `json:"bios_version"`
-	CPUModel        string             `json:"cpu_model"`
-	IsHybrid        bool               `json:"is_hybrid"`
-	TempSource      string             `json:"temp_source"`
-	TempC           float64            `json:"temp_c"`
-	RAPLAvailable   bool               `json:"rapl_available"`
-	RAPLWritable    bool               `json:"rapl_writable"`
-	HwmonFans       []HwmonProbeEntry  `json:"hwmon_fans"`
-	ThinkPadPresent bool               `json:"thinkpad_present"`
-	ThinkPadCmds    bool               `json:"thinkpad_cmds"`
-	ThinkPadWrite   bool               `json:"thinkpad_writable"`
-	ACPIFans        []string           `json:"acpi_fans"`
-	PlatformProfile string             `json:"platform_profile"`
-	PlatformChoices []string           `json:"platform_choices"`
-	PlatformWrite   bool               `json:"platform_writable"`
-	ECSysExists     bool               `json:"ec_sys_exists"`
-	ECSysWritable   bool               `json:"ec_sys_writable"`
-	ECDevExists     bool               `json:"ec_dev_exists"`
-	ECDevWritable   bool               `json:"ec_dev_writable"`
-	NBFCJsonExists  bool               `json:"nbfc_json_exists"`
-	NBFCMatchDirs   []config.NBFCMatch `json:"nbfc_matches"`
-	LoadedModules   map[string]bool    `json:"loaded_modules"`
-	ActiveBackend   string             `json:"active_backend"`
-	DirectControl   bool               `json:"direct_control"`
-	Recommendations []string           `json:"recommendations"`
+	Vendor           string             `json:"vendor"`
+	ProductName      string             `json:"product_name"`
+	ProductFamily    string             `json:"product_family"`
+	BIOSVersion      string             `json:"bios_version"`
+	CPUModel         string             `json:"cpu_model"`
+	IsHybrid         bool               `json:"is_hybrid"`
+	IsRoot           bool               `json:"is_root"`
+	ClevoDetected    bool               `json:"clevo_detected"`
+	ClevoDetail      string             `json:"clevo_detail,omitempty"`
+	TempSource       string             `json:"temp_source"`
+	TempC            float64            `json:"temp_c"`
+	RAPLAvailable    bool               `json:"rapl_available"`
+	RAPLWritable     bool               `json:"rapl_writable"`
+	HwmonFans        []HwmonProbeEntry  `json:"hwmon_fans"`
+	TuxedoIODev      string             `json:"tuxedo_io_dev,omitempty"`
+	TuxedoIOWritable bool               `json:"tuxedo_io_writable"`
+	ClevoACPIPresent bool               `json:"clevo_acpi_present"`
+	DevPortExists    bool               `json:"dev_port_exists"`
+	DevPortWritable  bool               `json:"dev_port_writable"`
+	ThinkPadPresent  bool               `json:"thinkpad_present"`
+	ThinkPadCmds     bool               `json:"thinkpad_cmds"`
+	ThinkPadWrite    bool               `json:"thinkpad_writable"`
+	ACPIFans         []string           `json:"acpi_fans"`
+	PlatformProfile  string             `json:"platform_profile"`
+	PlatformChoices  []string           `json:"platform_choices"`
+	PlatformWrite    bool               `json:"platform_writable"`
+	ECSysExists      bool               `json:"ec_sys_exists"`
+	ECSysWritable    bool               `json:"ec_sys_writable"`
+	ECDevExists      bool               `json:"ec_dev_exists"`
+	ECDevWritable    bool               `json:"ec_dev_writable"`
+	NBFCJsonExists   bool               `json:"nbfc_json_exists"`
+	NBFCMatchDirs    []config.NBFCMatch `json:"nbfc_matches"`
+	LoadedModules    map[string]bool    `json:"loaded_modules"`
+	ActiveBackend    string             `json:"active_backend"`
+	DirectControl    bool               `json:"direct_control"`
+	Recommendations  []string           `json:"recommendations"`
 }
 
 // ReadDMI reads DMI sys_vendor and product_name under sysRoot.
@@ -68,6 +76,7 @@ func ReadDMI(sysRoot string) (vendor, product string) {
 // ProbeSystem inspects Linux sysfs/procfs/EC/NBFC interfaces and produces a diagnostic report.
 func ProbeSystem(sysRoot, procRoot string) ProbeReport {
 	r := ProbeReport{
+		IsRoot:        os.Geteuid() == 0,
 		LoadedModules: make(map[string]bool),
 		ActiveBackend: "none",
 	}
@@ -105,6 +114,13 @@ func ProbeSystem(sysRoot, procRoot string) ProbeReport {
 			r.ActiveBackend = b.fanMgr.activeBackend
 			r.DirectControl = b.fanMgr.directControl
 			r.PlatformChoices = append([]string(nil), b.fanMgr.platformChoices...)
+			if b.fanMgr.tuxedoIO != nil {
+				r.TuxedoIODev = b.fanMgr.tuxedoIO.devPath
+				r.TuxedoIOWritable = b.fanMgr.tuxedoIO.writable
+			}
+			if b.fanMgr.clevoACPI != nil {
+				r.ClevoACPIPresent = true
+			}
 			if b.fanMgr.platformPath != "" {
 				r.PlatformProfile = strings.TrimSpace(readStringFile(b.fanMgr.platformPath))
 				r.PlatformWrite = b.fanMgr.platformWritable
@@ -183,6 +199,27 @@ func ProbeSystem(sysRoot, procRoot string) ProbeReport {
 		}
 	}
 
+	// Clevo / Tongfang / TUXEDO / MEDION Erazer detection & devices
+	clevoWMI, clevoDMI, clevoDetail := detectClevoHardware(sysRoot)
+	r.ClevoDetected = clevoWMI || clevoDMI
+	r.ClevoDetail = clevoDetail
+	if r.TuxedoIODev == "" {
+		for _, devPath := range []string{"/dev/tuxedo_io", "/dev/clevo_io"} {
+			if _, err := os.Stat(devPath); err == nil {
+				r.TuxedoIODev = devPath
+				r.TuxedoIOWritable = isWritable(devPath)
+				break
+			}
+		}
+	}
+	if !r.ClevoACPIPresent && discoverClevoACPI(sysRoot) != nil {
+		r.ClevoACPIPresent = true
+	}
+	if _, err := os.Stat("/dev/port"); err == nil {
+		r.DevPortExists = true
+		r.DevPortWritable = isWritable("/dev/port")
+	}
+
 	// EC paths
 	ecSysPath := filepath.Join(sysRoot, "kernel", "debug", "ec", "ec0", "io")
 	if _, err := os.Stat(ecSysPath); err == nil {
@@ -215,10 +252,46 @@ func buildProbeRecommendations(r *ProbeReport) []string {
 	}
 
 	vendorLower := strings.ToLower(r.Vendor + " " + r.ProductName)
-	isRoot := os.Geteuid() == 0
+	isRoot := r.IsRoot || os.Geteuid() == 0
 
 	if !isRoot {
-		recs = append(recs, "Run 'sudo quietclock probe' to check root write permissions on sysfs/debugfs fan paths.")
+		if r.ClevoDetected {
+			recs = append(recs, "Run 'sudo quietclock probe' to verify root access to /dev/port (Clevo EC) and Intel RAPL (systemd runs quietclock as root automatically).")
+		} else {
+			recs = append(recs, "Run 'sudo quietclock probe' to check root write permissions on sysfs/debugfs fan paths.")
+		}
+	}
+
+	if r.ClevoDetected {
+		recs = append(recs,
+			"Clevo / Tongfang / MEDION Erazer chassis detected: EC hides standard hwmon sensors and ignores NBFC register configs.",
+		)
+		if !isRoot {
+			recs = append(recs,
+				"QuietClock includes a zero-DKMS 'clevo_ec' backend (/dev/port I/O 0x66/0x62 EC cmd 0x99) that activates automatically when running as root:",
+				"  1) Test immediately with root:  sudo quietclock probe",
+				"  2) Or start the root service:   sudo systemctl enable --now quietclock",
+			)
+		} else if !r.DevPortWritable {
+			recs = append(recs,
+				"/dev/port is blocked even as root (likely Secure Boot / kernel lockdown is active).",
+				"QuietClock cannot probe EC ports directly under kernel lockdown.",
+			)
+		} else {
+			recs = append(recs,
+				"/dev/port is writable, but EC port probe did not validate register 0x07 against package temp.",
+				"Force Clevo EC backend manually in /etc/quietclock/config.toml ([fan] backend = \"clevo_ec\"), or install tuxedo-drivers-dkms below.",
+			)
+		}
+		recs = append(recs,
+			"Optional kernel driver (recommended if Secure Boot blocks /dev/port or to unlock WMI profile sync):",
+			"  Arch Linux AUR: yay -S tuxedo-drivers-dkms linux-headers && sudo modprobe tuxedo_io",
+		)
+		if r.PlatformProfile != "" {
+			recs = append(recs, fmt.Sprintf("ACPI platform_profile is available (%s, choices: %s) and will sync automatically with your QuietClock profile.",
+				r.PlatformProfile, strings.Join(r.PlatformChoices, ", ")))
+		}
+		return recs
 	}
 
 	switch {
@@ -292,6 +365,13 @@ func FormatProbeReport(r ProbeReport) string {
 	sb.WriteString("QuietClock Hardware & Fan Control Probe\n")
 	sb.WriteString("=======================================\n")
 	sb.WriteString(fmt.Sprintf("System:       %s %s (%s)\n", r.Vendor, r.ProductName, r.BIOSVersion))
+	if r.ClevoDetected {
+		detail := r.ClevoDetail
+		if detail == "" {
+			detail = "Clevo WMI/DMI"
+		}
+		sb.WriteString(fmt.Sprintf("Chassis:      Clevo / Tongfang compatible (%s)\n", detail))
+	}
 	arch := "Standard"
 	if r.IsHybrid {
 		arch = "Intel Hybrid P+E"
@@ -301,6 +381,11 @@ func FormatProbeReport(r ProbeReport) string {
 		sb.WriteString(fmt.Sprintf("Package Temp: %.1f°C (%s)\n", r.TempC, r.TempSource))
 	} else {
 		sb.WriteString("Package Temp: not detected\n")
+	}
+	if r.IsRoot {
+		sb.WriteString("Running as:   root\n")
+	} else {
+		sb.WriteString("Running as:   non-root (run 'sudo quietclock probe' for accurate EC/RAPL/port permissions)\n")
 	}
 	sb.WriteString(fmt.Sprintf("Intel RAPL:   available=%v writable=%v\n", r.RAPLAvailable, r.RAPLWritable))
 	sb.WriteString(fmt.Sprintf("Fan Backend:  %s (direct_control=%v)\n\n", r.ActiveBackend, r.DirectControl))
@@ -319,6 +404,17 @@ func FormatProbeReport(r ProbeReport) string {
 		}
 	}
 
+	if r.TuxedoIODev != "" {
+		sb.WriteString(fmt.Sprintf("  - tuxedo_io (%s): present=true writable=%v\n", r.TuxedoIODev, r.TuxedoIOWritable))
+	} else if r.ClevoDetected {
+		sb.WriteString("  - tuxedo_io (/dev/tuxedo_io): not present\n")
+	}
+	if r.ClevoACPIPresent || r.ClevoDetected {
+		sb.WriteString(fmt.Sprintf("  - clevo_acpi (sysfs): present=%v\n", r.ClevoACPIPresent))
+	}
+	if r.DevPortExists || r.ClevoDetected {
+		sb.WriteString(fmt.Sprintf("  - Clevo EC I/O (/dev/port 0x66/0x62): exists=%v writable=%v\n", r.DevPortExists, r.DevPortWritable))
+	}
 	if r.ThinkPadPresent {
 		sb.WriteString(fmt.Sprintf("  - /proc/acpi/ibm/fan: present (commands=%v, writable=%v)\n", r.ThinkPadCmds, r.ThinkPadWrite))
 	}
