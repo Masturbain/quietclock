@@ -115,16 +115,39 @@ func (s *Server) dispatch(req Request) Response {
 		}
 		msg = fmt.Sprintf("Switched to profile %q", req.Profile)
 	case "tune":
-		if err := s.ctrl.TuneActiveProfile(req.TempDeltaC, req.CruiseDeltaPct); err != nil {
+		if err := s.ctrl.TuneActiveProfile(req.TempDeltaC, req.CruiseDeltaPct, req.FanDeltaPct); err != nil {
 			return Response{OK: false, Error: err.Error()}
 		}
 		msg = "Updated live profile tuning"
+	case "set_fan_mode":
+		if err := s.ctrl.SetFanMode(req.FanMode, req.FanFixedPct); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		if req.FanFixedPct != nil {
+			msg = fmt.Sprintf("Fan mode set to %s (%.0f%%)", req.FanMode, *req.FanFixedPct)
+		} else {
+			msg = fmt.Sprintf("Fan mode set to %s", req.FanMode)
+		}
+	case "cycle_fan_mode":
+		next, err := s.ctrl.CycleFanMode()
+		if err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		msg = fmt.Sprintf("Fan mode: %s", next)
+	case "set_fan_max":
+		if req.FanMaxPct == nil {
+			return Response{OK: false, Error: "fan_max_pct is required"}
+		}
+		if err := s.ctrl.SetFanMax(*req.FanMaxPct); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		msg = fmt.Sprintf("Max fan speed capped at %.0f%%", *req.FanMaxPct)
 	case "set_paused":
 		if err := s.ctrl.SetPaused(req.Paused); err != nil {
 			return Response{OK: false, Error: err.Error()}
 		}
 		if req.Paused {
-			msg = "Paused dynamic control (stock clocks restored)"
+			msg = "Paused dynamic control (stock clocks & fans restored)"
 		} else {
 			msg = "Resumed dynamic control"
 		}

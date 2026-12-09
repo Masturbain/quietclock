@@ -7,18 +7,24 @@ post_install() {
     Launch the interactive TUI dashboard (no sudo required):
       quietclock
 
+    Inspect fan / EC / ACPI capabilities & unlock instructions:
+      sudo quietclock probe
+
     Quick CLI switching:
       quietclock set silent
       quietclock set quiet
-      quietclock set performance
-      quietclock status
+      quietclock fan status
 EOF
 }
 
 post_upgrade() {
     cat <<'EOF'
-==> quietclock upgraded. Restart the daemon to apply the new binary:
+==> quietclock upgraded! Reload systemd units and restart the daemon:
+      sudo systemctl daemon-reload
       sudo systemctl try-restart quietclock.service
+
+    Check available direct fan / EC / ACPI interfaces on your laptop:
+      sudo quietclock probe
 EOF
 }
 

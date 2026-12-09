@@ -105,9 +105,16 @@ func (m Model) setProfileCmd(name string) tea.Cmd {
 	}
 }
 
-func (m Model) tuneCmd(tempDelta, cruiseDelta float64) tea.Cmd {
+func (m Model) tuneCmd(tempDelta, cruiseDelta, fanDelta float64) tea.Cmd {
 	return func() tea.Msg {
-		st, msg, err := m.client.TuneProfile(tempDelta, cruiseDelta)
+		st, msg, err := m.client.TuneProfile(tempDelta, cruiseDelta, fanDelta)
+		return statusMsg{status: st, toast: msg, err: err, isToast: true}
+	}
+}
+
+func (m Model) cycleFanModeCmd() tea.Cmd {
+	return func() tea.Msg {
+		st, msg, err := m.client.CycleFanMode()
 		return statusMsg{status: st, toast: msg, err: err, isToast: true}
 	}
 }
@@ -200,13 +207,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.setProfileCmd(m.status.ProfileOrder[idx])
 			}
 		case "+", "=":
-			return m, m.tuneCmd(1, 0)
+			return m, m.tuneCmd(1, 0, 0)
 		case "-", "_":
-			return m, m.tuneCmd(-1, 0)
+			return m, m.tuneCmd(-1, 0, 0)
 		case "]":
-			return m, m.tuneCmd(0, 3)
+			return m, m.tuneCmd(0, 3, 0)
 		case "[":
-			return m, m.tuneCmd(0, -3)
+			return m, m.tuneCmd(0, -3, 0)
+		case ".", ">":
+			return m, m.tuneCmd(0, 0, 5)
+		case ",", "<":
+			return m, m.tuneCmd(0, 0, -5)
+		case "f":
+			return m, m.cycleFanModeCmd()
 		case "p":
 			return m, m.togglePauseCmd(!m.status.Paused)
 		case "a":
@@ -290,9 +303,9 @@ func (m Model) renderHeader(w int) string {
 }
 
 func (m Model) renderUpperSection(w int) string {
-	leftW := 38
+	leftW := 39
 	if w < 90 {
-		leftW = 34
+		leftW = 35
 	}
 	rightW := w - leftW - 1
 	if rightW < 36 {
@@ -381,6 +394,29 @@ func (m Model) renderProfilesPanel(innerW int) string {
 			styleMuted.Render("RAPL PL1/2: "), prof.PL1Watts, prof.PL2Watts))
 	}
 
+	fanLimitLabel := fmt.Sprintf("max %.0f%%", prof.FanMaxPct)
+	if prof.FanMode == config.FanModeFixed {
+		fanLimitLabel = fmt.Sprintf("%.0f%%", prof.FanFixedPct)
+	} else if prof.FanMode == config.FanModeAuto {
+		fanLimitLabel = "BIOS"
+	}
+	sb.WriteString(fmt.Sprintf("%s %s %s\n",
+		styleMuted.Render("Fan Mode:   "),
+		styleBold.Render(fmt.Sprintf("%s · %s", prof.FanMode, fanLimitLabel)),
+		styleMuted.Render("(f / ,.)")))
+
+	if prof.PlatformProfile != "" {
+		acpiState := prof.PlatformProfile
+		if st.FanPlatformActive != "" {
+			acpiState = st.FanPlatformActive
+		} else if st.Telemetry.FanControl.PlatformProfile != "" {
+			acpiState = st.Telemetry.FanControl.PlatformProfile
+		}
+		sb.WriteString(fmt.Sprintf("%s %s\n",
+			styleMuted.Render("ACPI Prof:  "),
+			styleBold.Render(acpiState)))
+	}
+
 	autoBat := lipgloss.NewStyle().Foreground(colorMuted).Render("OFF")
 	if st.AutoBatterySwitch {
 		autoBat = lipgloss.NewStyle().Foreground(colorGreen).Bold(true).Render("ON (" + st.BatteryProfile + ")")
@@ -394,19 +430,20 @@ func (m Model) renderTelemetryPanel(innerW int) string {
 	st := m.status
 	tel := st.Telemetry
 	prof := st.Profiles[st.ActiveProfile]
+	fc := tel.FanControl
 
 	var sb strings.Builder
 	sb.WriteString(styleSectionHeader.Render("LIVE TELEMETRY & DYNAMIC GUARD") + "\n")
 
 	// KPI metrics block
 	tColor := tempColor(tel.PackageTempC, prof.TargetTempC)
-	barW := maxInt(12, innerW-36)
+	barW := maxInt(10, innerW-38)
 
 	tempStr := fmt.Sprintf("%4.1f°C / %.0f°C", tel.PackageTempC, prof.TargetTempC)
 	tempBar := RenderProgressBar(tel.PackageTempC/100.0, barW, tColor)
 	sb.WriteString(fmt.Sprintf("%-9s %s  %s\n",
 		styleMuted.Render("Pkg Temp"),
-		lipgloss.NewStyle().Bold(true).Foreground(tColor).Render(fmt.Sprintf("%-14s", tempStr)),
+		lipgloss.NewStyle().Bold(true).Foreground(tColor).Render(fmt.Sprintf("%-16s", tempStr)),
 		tempBar))
 
 	loadColor := colorAccent
@@ -417,33 +454,14 @@ func (m Model) renderTelemetryPanel(innerW int) string {
 	loadBar := RenderProgressBar(tel.TotalLoadPct/100.0, barW, loadColor)
 	sb.WriteString(fmt.Sprintf("%-9s %s  %s\n",
 		styleMuted.Render("CPU Load"),
-		lipgloss.NewStyle().Bold(true).Foreground(loadColor).Render(fmt.Sprintf("%-14s", loadStr)),
+		lipgloss.NewStyle().Bold(true).Foreground(loadColor).Render(fmt.Sprintf("%-16s", loadStr)),
 		loadBar))
 
-	// Fan RPM
-	fanText := "EC sensor hidden"
-	fanColor := colorMuted
-	fanRatio := 0.0
-	if len(tel.Fans) > 0 {
-		rpm := tel.Fans[0].RPM
-		if rpm == 0 {
-			fanText = "0 RPM (Silent)"
-			fanColor = colorGreen
-		} else {
-			fanText = fmt.Sprintf("%d RPM", rpm)
-			fanRatio = float64(rpm) / 5000.0
-			if rpm < 2200 {
-				fanColor = colorAccent
-			} else if rpm < 3400 {
-				fanColor = colorYellow
-			} else {
-				fanColor = colorRed
-			}
-		}
-	}
+	// Fan Speed / EC / Policy KPI
+	fanText, fanColor, fanRatio := formatFanKPI(st)
 	sb.WriteString(fmt.Sprintf("%-9s %s  %s\n",
-		styleMuted.Render("Fan RPM "),
-		lipgloss.NewStyle().Bold(true).Foreground(fanColor).Render(fmt.Sprintf("%-14s", fanText)),
+		styleMuted.Render("Fan     "),
+		lipgloss.NewStyle().Bold(true).Foreground(fanColor).Render(fmt.Sprintf("%-16s", fanText)),
 		RenderProgressBar(fanRatio, barW, fanColor)))
 
 	// Package Power (RAPL) + Live Ceilings
@@ -459,7 +477,7 @@ func (m Model) renderTelemetryPanel(innerW int) string {
 	}
 	sb.WriteString(fmt.Sprintf("%-9s %s  %s\n",
 		styleMuted.Render("Pkg Pwr "),
-		lipgloss.NewStyle().Bold(true).Foreground(colorPurple).Render(fmt.Sprintf("%-14s", powerStr)),
+		lipgloss.NewStyle().Bold(true).Foreground(colorPurple).Render(fmt.Sprintf("%-16s", powerStr)),
 		RenderProgressBar(powerRatio, barW, colorPurple)))
 
 	// Dynamic controller internals summary
@@ -478,15 +496,20 @@ func (m Model) renderTelemetryPanel(innerW int) string {
 		turboState,
 		thermalStr))
 
+	// Fan Control line
+	sb.WriteString(renderFanControlLine(st, fc, prof, innerW) + "\n")
+
 	// Sparklines
 	sparkW := maxInt(16, innerW-20)
 	temps := make([]float64, len(st.History))
 	freqs := make([]float64, len(st.History))
 	watts := make([]float64, len(st.History))
+	fanPcts := make([]float64, len(st.History))
 	for i, h := range st.History {
 		temps[i] = h.TempC
 		freqs[i] = h.AvgFreqMHz
 		watts[i] = h.PowerWatts
+		fanPcts[i] = h.FanPct
 	}
 
 	avgCurMHz := 0.0
@@ -519,14 +542,24 @@ func (m Model) renderTelemetryPanel(innerW int) string {
 		RenderSparkline(freqs, sparkW, 400, maxPossibleMHz, colorAccent),
 		styleMuted.Render(fmt.Sprintf("%4.2fG", avgCurMHz/1000.0))))
 	if tel.RAPL.Available {
-		sb.WriteString(fmt.Sprintf("%-10s %s %s",
+		sb.WriteString(fmt.Sprintf("%-10s %s %s\n",
 			styleMuted.Render("Power W"),
 			RenderSparkline(watts, sparkW, 0, 50, colorPurple),
 			styleMuted.Render(fmt.Sprintf("%4.1fW", tel.RAPL.PowerWatts))))
 	} else {
-		sb.WriteString(fmt.Sprintf("%-10s %s",
+		sb.WriteString(fmt.Sprintf("%-10s %s\n",
 			styleMuted.Render("Avg Cap"),
 			styleMuted.Render(fmt.Sprintf("%.2f GHz", avgCapMHz/1000.0))))
+	}
+	if fc.DirectControl || len(tel.Fans) > 0 {
+		curFanPct := st.FanAppliedPct
+		if len(tel.Fans) > 0 && tel.Fans[0].SpeedPct >= 0 {
+			curFanPct = tel.Fans[0].SpeedPct
+		}
+		sb.WriteString(fmt.Sprintf("%-10s %s %s",
+			styleMuted.Render("Fan %"),
+			RenderSparkline(fanPcts, sparkW, 0, 100, fanColor),
+			styleMuted.Render(fmt.Sprintf("%3.0f%%", curFanPct))))
 	}
 
 	if st.LastError != "" {
@@ -534,6 +567,139 @@ func (m Model) renderTelemetryPanel(innerW int) string {
 	}
 
 	return sb.String()
+}
+
+func formatFanKPI(st controller.Status) (string, lipgloss.Color, float64) {
+	tel := st.Telemetry
+	fc := tel.FanControl
+
+	if len(tel.Fans) > 0 {
+		f := tel.Fans[0]
+		pct := f.SpeedPct
+		if pct < 0 && fc.DirectControl {
+			pct = st.FanAppliedPct
+		}
+
+		// Determine color from speed / RPM
+		color := colorGreen
+		ratio := 0.0
+		if pct >= 0 {
+			ratio = pct / 100.0
+			switch {
+			case pct <= 5:
+				color = colorGreen
+			case pct < 45:
+				color = colorAccent
+			case pct < 75:
+				color = colorYellow
+			default:
+				color = colorRed
+			}
+		} else if f.RPM > 0 {
+			ratio = float64(f.RPM) / 5000.0
+			switch {
+			case f.RPM < 2200:
+				color = colorAccent
+			case f.RPM < 3400:
+				color = colorYellow
+			default:
+				color = colorRed
+			}
+		}
+
+		switch {
+		case f.RPM == 0 && pct >= 0:
+			return fmt.Sprintf("0 RPM (%.0f%% Off)", pct), colorGreen, 0
+		case f.RPM == 0:
+			return "0 RPM (Silent)", colorGreen, 0
+		case f.RPM > 0 && pct >= 0:
+			return fmt.Sprintf("%d RPM (%.0f%%)", f.RPM, pct), color, ratio
+		case f.RPM > 0:
+			return fmt.Sprintf("%d RPM", f.RPM), color, ratio
+		case pct >= 0:
+			if pct <= 0.5 {
+				return fmt.Sprintf("0%% (%s)", f.Source), colorGreen, 0
+			}
+			return fmt.Sprintf("%.0f%% (%s)", pct, f.Source), color, ratio
+		}
+	}
+
+	if fc.DirectControl {
+		pct := st.FanAppliedPct
+		c := colorAccent
+		if pct <= 0.5 {
+			c = colorGreen
+		} else if pct >= 75 {
+			c = colorRed
+		}
+		return fmt.Sprintf("%.0f%% (%s)", pct, fc.Backend), c, pct / 100.0
+	}
+
+	if fc.PlatformProfileAvail {
+		active := st.FanPlatformActive
+		if active == "" {
+			active = fc.PlatformProfile
+		}
+		if active == "" {
+			active = "active"
+		}
+		c := colorAccent
+		if active == "low-power" || active == "quiet" {
+			c = colorGreen
+		} else if active == "performance" {
+			c = colorYellow
+		}
+		return "EC: " + active, c, 0
+	}
+
+	return "N/A (run probe)", colorMuted, 0
+}
+
+func renderFanControlLine(st controller.Status, fc hardware.FanControlInfo, prof config.Profile, innerW int) string {
+	backend := fc.Backend
+	if backend == "" {
+		backend = "none"
+	}
+
+	var modeBadge string
+	switch {
+	case st.FanEmergency:
+		modeBadge = lipgloss.NewStyle().Foreground(colorRed).Bold(true).Render("EMERGENCY 100%")
+	case !fc.DirectControl:
+		if fc.PlatformProfileAvail {
+			active := st.FanPlatformActive
+			if active == "" {
+				active = fc.PlatformProfile
+			}
+			modeBadge = lipgloss.NewStyle().Foreground(colorAccent).Render(fmt.Sprintf("POLICY (%s)", active))
+		} else {
+			modeBadge = lipgloss.NewStyle().Foreground(colorMuted).Render("READ-ONLY (run probe)")
+		}
+	case prof.FanMode == config.FanModeAuto:
+		modeBadge = lipgloss.NewStyle().Foreground(colorMuted).Render("BIOS AUTO")
+	case prof.FanMode == config.FanModeFixed:
+		modeBadge = lipgloss.NewStyle().Foreground(colorAccent).Bold(true).Render(fmt.Sprintf("FIXED %.0f%%", st.FanAppliedPct))
+	default:
+		modeBadge = lipgloss.NewStyle().Foreground(colorGreen).Bold(true).Render(
+			fmt.Sprintf("CURVE %.0f%% (max %.0f%%)", st.FanAppliedPct, prof.FanMaxPct))
+	}
+
+	line := fmt.Sprintf("%s %s  %s %s",
+		styleMuted.Render("Fan Control:"),
+		modeBadge,
+		styleMuted.Render("Backend:"),
+		styleBold.Render(backend))
+
+	if fc.PlatformProfileAvail && fc.DirectControl {
+		active := st.FanPlatformActive
+		if active == "" {
+			active = fc.PlatformProfile
+		}
+		if active != "" {
+			line += "  " + styleMuted.Render("ACPI:"+active)
+		}
+	}
+	return truncate(line, innerW)
 }
 
 func (m Model) renderCoresPanel(w int) string {
@@ -612,14 +778,16 @@ func renderCoreCell(c hardware.CoreInfo, colW, barW int) string {
 
 func (m Model) renderFooter(w int) string {
 	keys := strings.Join([]string{
-		styleKey.Render("↑/↓,1-5") + styleMuted.Render(" Profile"),
+		styleKey.Render("1-5") + styleMuted.Render(" Profile"),
 		styleKey.Render("+/-") + styleMuted.Render(" Temp"),
-		styleKey.Render("[/]") + styleMuted.Render(" Cruise"),
+		styleKey.Render("[/]") + styleMuted.Render(" CPU%"),
+		styleKey.Render("f") + styleMuted.Render(" Fan"),
+		styleKey.Render(",/.") + styleMuted.Render(" Fan%"),
 		styleKey.Render("p") + styleMuted.Render(" Pause"),
-		styleKey.Render("a") + styleMuted.Render(" Auto-Bat"),
+		styleKey.Render("a") + styleMuted.Render(" Bat"),
 		styleKey.Render("s") + styleMuted.Render(" Save"),
 		styleKey.Render("q") + styleMuted.Render(" Quit"),
-	}, "  ")
+	}, " ")
 
 	if m.toast != "" {
 		toastStr := lipgloss.NewStyle().Bold(true).Foreground(colorGreen).Render("✓ " + m.toast)
@@ -646,6 +814,8 @@ func renderPhaseBadge(phase controller.Phase, sustainedMS int64, delayMS int) st
 		return base.Background(colorAccent).Render("▲ BOOST")
 	case controller.PhaseThermal:
 		return base.Background(colorOrange).Render("◆ THERMAL GUARD")
+	case controller.PhaseEmergency:
+		return base.Background(colorRed).Render("▲ EMERGENCY")
 	case controller.PhasePaused:
 		return base.Background(colorMuted).Render("⏸ PAUSED")
 	default:
@@ -729,6 +899,3 @@ func maxInt(a, b int) int {
 	}
 	return b
 }
-
-// Suppress unused import warning when config types are referenced indirectly.
-var _ = config.TurboDynamic

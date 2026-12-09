@@ -58,12 +58,29 @@ func TestUnixSocketRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected SetProfile result: profile=%q msg=%q", st.ActiveProfile, msg)
 	}
 
-	st, _, err = client.TuneProfile(2, 5)
+	st, _, err = client.TuneProfile(2, 5, 10)
 	if err != nil {
 		t.Fatalf("TuneProfile failed: %v", err)
 	}
-	if st.Profiles["silent"].TargetTempC != 56 {
-		t.Fatalf("expected tuned target temp 56, got %.1f", st.Profiles["silent"].TargetTempC)
+	if st.Profiles["silent"].TargetTempC != 56 || st.Profiles["silent"].FanMaxPct != 35 {
+		t.Fatalf("expected tuned target temp 56 & fan max 35, got temp=%.1f fanMax=%.1f",
+			st.Profiles["silent"].TargetTempC, st.Profiles["silent"].FanMaxPct)
+	}
+
+	fixed := 40.0
+	st, _, err = client.SetFanMode(config.FanModeFixed, &fixed)
+	if err != nil || st.FanMode != config.FanModeFixed || st.Profiles["silent"].FanFixedPct != 40 {
+		t.Fatalf("SetFanMode failed: err=%v mode=%s fixed=%.1f", err, st.FanMode, st.Profiles["silent"].FanFixedPct)
+	}
+
+	st, _, err = client.CycleFanMode()
+	if err != nil || st.FanMode != config.FanModeAuto {
+		t.Fatalf("CycleFanMode failed: err=%v mode=%s", err, st.FanMode)
+	}
+
+	st, _, err = client.SetFanMax(55)
+	if err != nil || st.Profiles["silent"].FanMaxPct != 55 {
+		t.Fatalf("SetFanMax failed: err=%v max=%.1f", err, st.Profiles["silent"].FanMaxPct)
 	}
 
 	st, _, err = client.SetPaused(true)

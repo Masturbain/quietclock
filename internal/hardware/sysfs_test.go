@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Masturbain/quietclock/internal/config"
 )
 
 func writeFixture(t *testing.T, path, content string) {
@@ -69,7 +71,7 @@ func TestLinuxBackendHybridSysfs(t *testing.T) {
 	writeFixture(t, filepath.Join(sys, "class/power_supply/BAT0/capacity"), "91\n")
 	writeFixture(t, filepath.Join(sys, "class/power_supply/BAT0/status"), "Charging\n")
 
-	b, err := NewLinuxBackendWithRoots(sys, proc)
+	b, err := NewLinuxBackendWithRoots(sys, proc, config.DefaultConfig().Fan)
 	if err != nil {
 		t.Fatalf("NewLinuxBackendWithRoots failed: %v", err)
 	}

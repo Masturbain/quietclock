@@ -1,4 +1,4 @@
-VERSION ?= v1.0.0
+VERSION ?= v1.1.0
 PREFIX  ?= /usr
 DESTDIR ?=
 LDFLAGS := -s -w -X main.Version=$(VERSION)

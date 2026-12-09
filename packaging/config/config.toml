@@ -17,8 +17,40 @@ auto_battery_switch = true
 battery_profile = "battery"
 ac_profile = "quiet"
 
+# Direct multi-backend fan control & thermal safety settings
+[fan]
+enabled = true
+# backend: "auto", "hwmon", "thinkpad", "acpi", "ec", "platform", or "none"
+backend = "auto"
+# Automatically sync /sys/firmware/acpi/platform_profile with the active profile
+sync_platform_profile = true
+hysteresis_c = 4.0
+ramp_up_pct_per_sec = 25.0
+ramp_down_pct_per_sec = 10.0
+# Safety overrides: bypass profile fan_max_pct at critical_temp_c, force 100% fan at emergency_temp_c
+critical_temp_c = 88.0
+emergency_temp_c = 92.0
+# Optional path to an nbfc-linux JSON model config (or run: sudo quietclock fan import-nbfc <file.json>)
+nbfc_config = ""
+
+# Opt-in direct Embedded Controller (EC) register control (for laptops where EC hides hwmon sensors).
+# Requires: sudo modprobe ec_sys write_support=1 (or acpi_ec).
+# Run `sudo quietclock probe` or `sudo quietclock fan import-nbfc <file.json>` to populate automatically.
+[fan.ec]
+enabled = false
+io_path = "/sys/kernel/debug/ec/ec0/io"
+# read_write_words = false
+# [[fan.ec.fans]]
+# name = "CPU Fan"
+# read_register = 160
+# write_register = 160
+# min_speed_value = 0
+# max_speed_value = 8
+# reset_required = true
+# fan_speed_reset_value = 0
+
 [profiles.silent]
-description = "Whisper-quiet mode: disables turbo, caps P-cores & RAPL tightly to keep fans off."
+description = "Whisper-quiet mode: disables turbo, caps P-cores, RAPL & fan speed to keep laptop silent."
 target_temp_c = 54.0
 hysteresis_c = 3.0
 min_freq_pct = 25.0
@@ -37,6 +69,31 @@ epp = "power"
 boost_epp = "balance_power"
 pl1_watts = 10.0
 pl2_watts = 14.0
+platform_profile = "low-power"
+fan_mode = "curve"
+fan_min_pct = 0.0
+fan_max_pct = 25.0
+fan_fixed_pct = 20.0
+
+[[profiles.silent.fan_curve]]
+temp_c = 45.0
+speed_pct = 0.0
+
+[[profiles.silent.fan_curve]]
+temp_c = 56.0
+speed_pct = 0.0
+
+[[profiles.silent.fan_curve]]
+temp_c = 64.0
+speed_pct = 18.0
+
+[[profiles.silent.fan_curve]]
+temp_c = 74.0
+speed_pct = 30.0
+
+[[profiles.silent.fan_curve]]
+temp_c = 82.0
+speed_pct = 60.0
 
 [profiles.quiet]
 description = "Smart dynamic quiet: absorbs micro-spikes silently, ramps smoothly on real sustained load."
@@ -58,9 +115,34 @@ epp = "balance_power"
 boost_epp = "balance_performance"
 pl1_watts = 18.0
 pl2_watts = 26.0
+platform_profile = "quiet"
+fan_mode = "curve"
+fan_min_pct = 0.0
+fan_max_pct = 45.0
+fan_fixed_pct = 30.0
+
+[[profiles.quiet.fan_curve]]
+temp_c = 45.0
+speed_pct = 0.0
+
+[[profiles.quiet.fan_curve]]
+temp_c = 58.0
+speed_pct = 0.0
+
+[[profiles.quiet.fan_curve]]
+temp_c = 66.0
+speed_pct = 22.0
+
+[[profiles.quiet.fan_curve]]
+temp_c = 75.0
+speed_pct = 45.0
+
+[[profiles.quiet.fan_curve]]
+temp_c = 84.0
+speed_pct = 75.0
 
 [profiles.balanced]
-description = "Responsive daily driver: faster boost with moderate thermal & PL2 ceiling."
+description = "Responsive daily driver: faster boost with moderate thermal, PL2 & fan curve."
 target_temp_c = 74.0
 hysteresis_c = 3.0
 min_freq_pct = 35.0
@@ -79,9 +161,34 @@ epp = "balance_power"
 boost_epp = "balance_performance"
 pl1_watts = 26.0
 pl2_watts = 38.0
+platform_profile = "balanced"
+fan_mode = "curve"
+fan_min_pct = 0.0
+fan_max_pct = 75.0
+fan_fixed_pct = 50.0
+
+[[profiles.balanced.fan_curve]]
+temp_c = 45.0
+speed_pct = 0.0
+
+[[profiles.balanced.fan_curve]]
+temp_c = 54.0
+speed_pct = 20.0
+
+[[profiles.balanced.fan_curve]]
+temp_c = 65.0
+speed_pct = 45.0
+
+[[profiles.balanced.fan_curve]]
+temp_c = 76.0
+speed_pct = 70.0
+
+[[profiles.balanced.fan_curve]]
+temp_c = 85.0
+speed_pct = 95.0
 
 [profiles.performance]
-description = "Unleashed performance: full clocks, turbo always enabled, high thermal headroom."
+description = "Unleashed performance: full clocks, turbo always enabled, high thermal & fan headroom."
 target_temp_c = 88.0
 hysteresis_c = 3.0
 min_freq_pct = 45.0
@@ -100,6 +207,27 @@ epp = "balance_performance"
 boost_epp = "performance"
 pl1_watts = 45.0
 pl2_watts = 64.0
+platform_profile = "performance"
+fan_mode = "curve"
+fan_min_pct = 0.0
+fan_max_pct = 100.0
+fan_fixed_pct = 80.0
+
+[[profiles.performance.fan_curve]]
+temp_c = 40.0
+speed_pct = 25.0
+
+[[profiles.performance.fan_curve]]
+temp_c = 55.0
+speed_pct = 45.0
+
+[[profiles.performance.fan_curve]]
+temp_c = 70.0
+speed_pct = 75.0
+
+[[profiles.performance.fan_curve]]
+temp_c = 82.0
+speed_pct = 100.0
 
 [profiles.battery]
 description = "Max battery life: ultra-low wattage, cool & silent on the go."
@@ -121,3 +249,24 @@ epp = "power"
 boost_epp = "power"
 pl1_watts = 8.0
 pl2_watts = 12.0
+platform_profile = "low-power"
+fan_mode = "curve"
+fan_min_pct = 0.0
+fan_max_pct = 25.0
+fan_fixed_pct = 15.0
+
+[[profiles.battery.fan_curve]]
+temp_c = 45.0
+speed_pct = 0.0
+
+[[profiles.battery.fan_curve]]
+temp_c = 58.0
+speed_pct = 0.0
+
+[[profiles.battery.fan_curve]]
+temp_c = 66.0
+speed_pct = 18.0
+
+[[profiles.battery.fan_curve]]
+temp_c = 76.0
+speed_pct = 40.0

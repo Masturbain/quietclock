@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Masturbain/quietclock/internal/config"
 )
 
 // CoreType distinguishes Intel 12th gen+ hybrid P-cores and E-cores from uniform cores.
@@ -34,10 +36,25 @@ type CoreInfo struct {
 	Governor   string   `json:"governor"`
 }
 
-// FanReading represents a detected cooling fan sensor.
+// FanReading represents a detected cooling fan sensor and its control state.
 type FanReading struct {
-	Name string `json:"name"`
-	RPM  int    `json:"rpm"`
+	Name         string  `json:"name"`
+	Source       string  `json:"source"`
+	RPM          int     `json:"rpm"`
+	SpeedPct     float64 `json:"speed_pct"`
+	Controllable bool    `json:"controllable"`
+	ManualMode   bool    `json:"manual_mode"`
+}
+
+// FanControlInfo describes discovered fan control capabilities on the host.
+type FanControlInfo struct {
+	Backend                string   `json:"backend"`
+	DirectControl          bool     `json:"direct_control"`
+	FanCount               int      `json:"fan_count"`
+	PlatformProfileAvail   bool     `json:"platform_profile_avail"`
+	PlatformProfile        string   `json:"platform_profile,omitempty"`
+	PlatformProfileChoices []string `json:"platform_profile_choices,omitempty"`
+	Hint                   string   `json:"hint,omitempty"`
 }
 
 // PowerInfo represents AC adapter and battery state.
@@ -61,19 +78,20 @@ type RAPLInfo struct {
 
 // Telemetry is a single point-in-time hardware reading.
 type Telemetry struct {
-	Timestamp     time.Time    `json:"timestamp"`
-	CPUModel      string       `json:"cpu_model"`
-	IsHybrid      bool         `json:"is_hybrid"`
-	PackageTempC  float64      `json:"package_temp_c"`
-	TempSource    string       `json:"temp_source"`
-	TotalLoadPct  float64      `json:"total_load_pct"`
-	MaxCoreLoad   float64      `json:"max_core_load"`
-	TurboEnabled  bool         `json:"turbo_enabled"`
-	TurboControl  bool         `json:"turbo_control"`
-	Cores         []CoreInfo   `json:"cores"`
-	Fans          []FanReading `json:"fans"`
-	Power         PowerInfo    `json:"power"`
-	RAPL          RAPLInfo     `json:"rapl"`
+	Timestamp    time.Time      `json:"timestamp"`
+	CPUModel     string         `json:"cpu_model"`
+	IsHybrid     bool           `json:"is_hybrid"`
+	PackageTempC float64        `json:"package_temp_c"`
+	TempSource   string         `json:"temp_source"`
+	TotalLoadPct float64        `json:"total_load_pct"`
+	MaxCoreLoad  float64        `json:"max_core_load"`
+	TurboEnabled bool           `json:"turbo_enabled"`
+	TurboControl bool           `json:"turbo_control"`
+	Cores        []CoreInfo     `json:"cores"`
+	Fans         []FanReading   `json:"fans"`
+	FanControl   FanControlInfo `json:"fan_control"`
+	Power        PowerInfo      `json:"power"`
+	RAPL         RAPLInfo       `json:"rapl"`
 }
 
 // Snapshot stores original hardware settings so they can be restored on exit or pause.
@@ -86,6 +104,7 @@ type Snapshot struct {
 	PL1UW          int64
 	HasPL2         bool
 	PL2UW          int64
+	Fan            FanSnapshot
 }
 
 // Backend abstracts Linux sysfs/procfs hardware interactions so the controller
@@ -98,6 +117,9 @@ type Backend interface {
 	SetCoreEPP(coreID int, epp string) error
 	SetTurbo(enabled bool) error
 	SetRAPLLimits(pl1Watts, pl2Watts float64) error
+	SetFanSpeed(pct float64) error
+	SetFanAuto() error
+	SetPlatformProfile(preferred string) (string, error)
 }
 
 type cpuStatSample struct {
@@ -115,46 +137,50 @@ type raplConstraint struct {
 type LinuxBackend struct {
 	sysRoot  string
 	procRoot string
+	fanCfg   config.FanConfig
 
-	mu              sync.Mutex
-	cpuModel        string
-	isHybrid        bool
-	coreTypes       map[int]CoreType
-	coreMinKHz      map[int]int64
-	coreMaxKHz      map[int]int64
-	coreAvailEPP    map[int]map[string]bool
-	coreIDs         []int
-	lastSetFreq     map[int]int64
-	lastSetEPP      map[int]string
-	turboPath       string
-	turboInverted   bool // true for intel_pstate/no_turbo (1 = off), false for cpufreq/boost (1 = on)
-	lastTurbo       *bool
-	tempPath        string
-	tempSource      string
-	raplDir         string
-	raplEnergyPath  string
-	raplMaxRangeUJ  uint64
-	raplPL1         *raplConstraint
-	raplPL2         *raplConstraint
-	raplWritable    bool
-	lastEnergyUJ    uint64
-	lastEnergyTime  time.Time
-	hasLastEnergy   bool
-	lastCPUStats    map[string]cpuStatSample
-	lastPL1UW       int64
-	lastPL2UW       int64
+	mu             sync.Mutex
+	cpuModel       string
+	isHybrid       bool
+	coreTypes      map[int]CoreType
+	coreMinKHz     map[int]int64
+	coreMaxKHz     map[int]int64
+	coreAvailEPP   map[int]map[string]bool
+	coreIDs        []int
+	lastSetFreq    map[int]int64
+	lastSetEPP     map[int]string
+	turboPath      string
+	turboInverted  bool // true for intel_pstate/no_turbo (1 = off), false for cpufreq/boost (1 = on)
+	lastTurbo      *bool
+	tempPath       string
+	tempSource     string
+	raplDir        string
+	raplEnergyPath string
+	raplMaxRangeUJ uint64
+	raplPL1        *raplConstraint
+	raplPL2        *raplConstraint
+	raplWritable   bool
+	lastEnergyUJ   uint64
+	lastEnergyTime time.Time
+	hasLastEnergy  bool
+	lastCPUStats   map[string]cpuStatSample
+	lastPL1UW      int64
+	lastPL2UW      int64
+
+	fanMgr *fanManager
 }
 
 // NewLinuxBackend discovers hardware interfaces on the running Linux host.
-func NewLinuxBackend() (*LinuxBackend, error) {
-	return NewLinuxBackendWithRoots("/sys", "/proc")
+func NewLinuxBackend(fanCfg config.FanConfig) (*LinuxBackend, error) {
+	return NewLinuxBackendWithRoots("/sys", "/proc", fanCfg)
 }
 
 // NewLinuxBackendWithRoots creates a LinuxBackend rooted at custom /sys and /proc paths (for testing).
-func NewLinuxBackendWithRoots(sysRoot, procRoot string) (*LinuxBackend, error) {
+func NewLinuxBackendWithRoots(sysRoot, procRoot string, fanCfg config.FanConfig) (*LinuxBackend, error) {
 	b := &LinuxBackend{
 		sysRoot:      sysRoot,
 		procRoot:     procRoot,
+		fanCfg:       fanCfg,
 		coreTypes:    make(map[int]CoreType),
 		coreMinKHz:   make(map[int]int64),
 		coreMaxKHz:   make(map[int]int64),
@@ -177,6 +203,7 @@ func (b *LinuxBackend) discover() error {
 	b.discoverTurbo()
 	b.discoverTempSensor()
 	b.discoverRAPL()
+	b.discoverFans()
 	// Prime /proc/stat and RAPL energy counters for delta computation.
 	if stats, err := b.readCPUStats(); err == nil {
 		b.lastCPUStats = stats
@@ -504,8 +531,8 @@ func (b *LinuxBackend) ReadTelemetry() (Telemetry, error) {
 		})
 	}
 
-	// Fan sensors
-	t.Fans = b.readFans()
+	// Fan sensors and fan control status
+	t.Fans, t.FanControl = b.readFanTelemetry()
 
 	// AC / Battery
 	t.Power = b.readPowerSupply()
@@ -585,36 +612,6 @@ func (b *LinuxBackend) readCPUStats() (map[string]cpuStatSample, error) {
 		out[fields[0]] = cpuStatSample{total: total, idle: idle}
 	}
 	return out, nil
-}
-
-func (b *LinuxBackend) readFans() []FanReading {
-	hwmonBase := filepath.Join(b.sysRoot, "class", "hwmon")
-	entries, err := os.ReadDir(hwmonBase)
-	if err != nil {
-		return nil
-	}
-	var fans []FanReading
-	for _, e := range entries {
-		dir := filepath.Join(hwmonBase, e.Name())
-		chip := strings.TrimSpace(readStringFile(filepath.Join(dir, "name")))
-		matches, _ := filepath.Glob(filepath.Join(dir, "fan*_input"))
-		sort.Strings(matches)
-		for _, m := range matches {
-			rpm, err := readInt64File(m)
-			if err != nil || rpm < 0 {
-				continue
-			}
-			label := strings.TrimSpace(readStringFile(strings.TrimSuffix(m, "_input") + "_label"))
-			if label == "" {
-				label = strings.TrimSuffix(filepath.Base(m), "_input")
-				if chip != "" {
-					label = chip + "/" + label
-				}
-			}
-			fans = append(fans, FanReading{Name: label, RPM: int(rpm)})
-		}
-	}
-	return fans
 }
 
 func (b *LinuxBackend) readPowerSupply() PowerInfo {
@@ -735,6 +732,7 @@ func (b *LinuxBackend) Snapshot() (Snapshot, error) {
 			snap.PL2UW = uw
 		}
 	}
+	snap.Fan = b.snapshotFansLocked()
 	return snap, nil
 }
 
@@ -760,6 +758,9 @@ func (b *LinuxBackend) Restore(snap Snapshot) error {
 		pl1W := float64(snap.PL1UW) / 1e6
 		pl2W := float64(snap.PL2UW) / 1e6
 		_ = b.SetRAPLLimits(pl1W, pl2W)
+	}
+	if err := b.restoreFans(snap.Fan); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return firstErr
 }

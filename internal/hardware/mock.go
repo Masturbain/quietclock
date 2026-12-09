@@ -7,20 +7,24 @@ import (
 )
 
 // MockBackend simulates a 12th Gen Intel Core i5-1240P laptop (4P/8T + 8E = 16 CPUs)
-// with realistic thermal inertia, power draw, fan curve, and workload patterns.
+// with realistic thermal inertia, power draw, direct PWM fan control, and workload patterns.
 type MockBackend struct {
-	mu           sync.Mutex
-	Model        string
-	Cores        []CoreInfo
-	TurboEnabled bool
-	PackageTempC float64
-	AmbientTempC float64
-	PL1Watts     float64
-	PL2Watts     float64
-	PowerWatts   float64
-	FanRPM       int
-	OnAC         bool
-	BatteryPct   int
+	mu              sync.Mutex
+	Model           string
+	Cores           []CoreInfo
+	TurboEnabled    bool
+	PackageTempC    float64
+	AmbientTempC    float64
+	PL1Watts        float64
+	PL2Watts        float64
+	PowerWatts      float64
+	FanRPM          int
+	FanManual       bool
+	FanTargetPct    float64
+	PlatformProfile string
+	PlatformChoices []string
+	OnAC            bool
+	BatteryPct      int
 
 	// Workload simulation controls
 	AutoWorkload bool
@@ -60,19 +64,21 @@ func NewMockBackend(autoWorkload bool) *MockBackend {
 		})
 	}
 	return &MockBackend{
-		Model:        "12th Gen Intel(R) Core(TM) i5-1240P (Simulated)",
-		Cores:        cores,
-		TurboEnabled: true,
-		PackageTempC: 44.0,
-		AmbientTempC: 36.0,
-		PL1Watts:     28.0,
-		PL2Watts:     64.0,
-		PowerWatts:   7.5,
-		FanRPM:       0,
-		OnAC:         true,
-		BatteryPct:   82,
-		AutoWorkload: autoWorkload,
-		startTime:    time.Now(),
+		Model:           "12th Gen Intel(R) Core(TM) i5-1240P (Simulated)",
+		Cores:           cores,
+		TurboEnabled:    true,
+		PackageTempC:    44.0,
+		AmbientTempC:    36.0,
+		PL1Watts:        28.0,
+		PL2Watts:        64.0,
+		PowerWatts:      7.5,
+		FanRPM:          0,
+		PlatformProfile: "balanced",
+		PlatformChoices: []string{"low-power", "quiet", "balanced", "performance"},
+		OnAC:            true,
+		BatteryPct:      82,
+		AutoWorkload:    autoWorkload,
+		startTime:       time.Now(),
 	}
 }
 
@@ -113,7 +119,6 @@ func (m *MockBackend) ReadTelemetry() (Telemetry, error) {
 	var freqRatioSum float64
 	for i := range m.Cores {
 		c := &m.Cores[i]
-		// Spread load realistically across cores.
 		if i == 0 && maxSingle > totalLoad {
 			c.LoadPct = maxSingle
 		} else if c.Type == CoreP {
@@ -124,14 +129,12 @@ func (m *MockBackend) ReadTelemetry() (Telemetry, error) {
 
 		effectiveCap := c.CapFreqKHz
 		if !m.TurboEnabled {
-			// Base clock on i5-1240P without turbo is ~1.7 GHz P-core / ~1.2 GHz E-core (approx 45% max)
 			noTurboMax := int64(float64(c.MaxFreqKHz) * 0.45)
 			if effectiveCap > noTurboMax {
 				effectiveCap = noTurboMax
 			}
 		}
 
-		// Target frequency proportional to core load, capped at effectiveCap.
 		demand := c.MinFreqKHz + int64(float64(c.MaxFreqKHz-c.MinFreqKHz)*math.Pow(c.LoadPct/100.0, 0.7))
 		if demand > effectiveCap {
 			demand = effectiveCap
@@ -144,7 +147,6 @@ func (m *MockBackend) ReadTelemetry() (Telemetry, error) {
 	}
 
 	avgFreqRatio := freqRatioSum / float64(len(m.Cores))
-	// Power scales nonlinearly (~V^2 * f) with clock speed and load!
 	rawWatts := 4.5 + (totalLoad/100.0)*52.0*math.Pow(avgFreqRatio, 1.85)
 	if m.PL1Watts > 0 && rawWatts > m.PL1Watts*1.15 {
 		rawWatts = m.PL1Watts*1.05 + (rawWatts-m.PL1Watts)*0.15
@@ -154,27 +156,37 @@ func (m *MockBackend) ReadTelemetry() (Telemetry, error) {
 	if m.ManualTempC > 0 {
 		m.PackageTempC = m.ManualTempC
 	} else {
-		// Thermal model: equilibrium temp depends on power & fan cooling.
 		coolingFactor := 1.0 + float64(m.FanRPM)/5500.0
 		eqTemp := m.AmbientTempC + (m.PowerWatts*1.65)/coolingFactor
 		m.PackageTempC += (eqTemp - m.PackageTempC) * 0.18
 	}
 
-	// Laptop EC fan curve: silent below 56C, audible ramp 58-70C, loud 75C+
 	targetRPM := 0
-	switch {
-	case m.PackageTempC < 56:
-		targetRPM = 0
-	case m.PackageTempC < 65:
-		targetRPM = int(1400 + (m.PackageTempC-56)*140)
-	case m.PackageTempC < 78:
-		targetRPM = int(2660 + (m.PackageTempC-65)*160)
-	default:
-		targetRPM = int(math.Min(5400, 4740+(m.PackageTempC-78)*100))
+	if m.FanManual {
+		if m.FanTargetPct > 0.5 {
+			targetRPM = int(1200 + (m.FanTargetPct/100.0)*4200.0)
+		}
+	} else {
+		// Laptop EC fan curve: silent below 56C, audible ramp 58-70C, loud 75C+
+		switch {
+		case m.PackageTempC < 56:
+			targetRPM = 0
+		case m.PackageTempC < 65:
+			targetRPM = int(1400 + (m.PackageTempC-56)*140)
+		case m.PackageTempC < 78:
+			targetRPM = int(2660 + (m.PackageTempC-65)*160)
+		default:
+			targetRPM = int(math.Min(5400, 4740+(m.PackageTempC-78)*100))
+		}
 	}
 	m.FanRPM = int(float64(m.FanRPM)*0.65 + float64(targetRPM)*0.35)
 	if m.FanRPM < 300 {
 		m.FanRPM = 0
+	}
+
+	fanPct := clampF(float64(m.FanRPM)/5400.0*100.0, 0, 100)
+	if m.FanManual {
+		fanPct = m.FanTargetPct
 	}
 
 	coresCopy := make([]CoreInfo, len(m.Cores))
@@ -196,7 +208,22 @@ func (m *MockBackend) ReadTelemetry() (Telemetry, error) {
 		TurboEnabled: m.TurboEnabled,
 		TurboControl: true,
 		Cores:        coresCopy,
-		Fans:         []FanReading{{Name: "CPU Fan", RPM: m.FanRPM}},
+		Fans: []FanReading{{
+			Name:         "CPU Fan",
+			Source:       "hwmon",
+			RPM:          m.FanRPM,
+			SpeedPct:     fanPct,
+			Controllable: true,
+			ManualMode:   m.FanManual,
+		}},
+		FanControl: FanControlInfo{
+			Backend:                "hwmon",
+			DirectControl:          true,
+			FanCount:               1,
+			PlatformProfileAvail:   true,
+			PlatformProfile:        m.PlatformProfile,
+			PlatformProfileChoices: append([]string(nil), m.PlatformChoices...),
+		},
 		Power: PowerInfo{
 			OnAC:          m.OnAC,
 			HasBattery:    true,
@@ -227,6 +254,10 @@ func (m *MockBackend) Snapshot() (Snapshot, error) {
 		PL1UW:          int64(m.PL1Watts * 1e6),
 		HasPL2:         true,
 		PL2UW:          int64(m.PL2Watts * 1e6),
+		Fan: FanSnapshot{
+			HasPlatformProfile: true,
+			PlatformProfile:    m.PlatformProfile,
+		},
 	}
 	for _, c := range m.Cores {
 		snap.CoreMaxFreqKHz[c.ID] = c.CapFreqKHz
@@ -255,6 +286,11 @@ func (m *MockBackend) Restore(snap Snapshot) error {
 	}
 	if snap.HasPL2 {
 		m.PL2Watts = float64(snap.PL2UW) / 1e6
+	}
+	m.FanManual = false
+	m.FanTargetPct = 0
+	if snap.Fan.HasPlatformProfile && snap.Fan.PlatformProfile != "" {
+		m.PlatformProfile = snap.Fan.PlatformProfile
 	}
 	return nil
 }
@@ -306,6 +342,35 @@ func (m *MockBackend) SetRAPLLimits(pl1Watts, pl2Watts float64) error {
 		m.PL2Watts = pl2Watts
 	}
 	return nil
+}
+
+func (m *MockBackend) SetFanSpeed(pct float64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.FanManual = true
+	m.FanTargetPct = clampF(pct, 0, 100)
+	return nil
+}
+
+func (m *MockBackend) SetFanAuto() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.FanManual = false
+	m.FanTargetPct = 0
+	return nil
+}
+
+func (m *MockBackend) SetPlatformProfile(preferred string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if preferred == "" {
+		return m.PlatformProfile, nil
+	}
+	chosen := matchPlatformChoice(preferred, m.PlatformChoices)
+	if chosen != "" {
+		m.PlatformProfile = chosen
+	}
+	return m.PlatformProfile, nil
 }
 
 func clampF(v, lo, hi float64) float64 {

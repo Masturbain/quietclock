@@ -8,6 +8,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/Masturbain/quietclock/internal/config"
 	"github.com/Masturbain/quietclock/internal/controller"
 )
 
@@ -15,7 +16,10 @@ import (
 type ControlClient interface {
 	GetStatus() (controller.Status, error)
 	SetProfile(name string) (controller.Status, string, error)
-	TuneProfile(tempDeltaC, cruiseDeltaPct float64) (controller.Status, string, error)
+	TuneProfile(tempDeltaC, cruiseDeltaPct, fanDeltaPct float64) (controller.Status, string, error)
+	SetFanMode(mode config.FanMode, fixedPct *float64) (controller.Status, string, error)
+	CycleFanMode() (controller.Status, string, error)
+	SetFanMax(pct float64) (controller.Status, string, error)
 	SetPaused(paused bool) (controller.Status, string, error)
 	ToggleAutoBattery() (controller.Status, string, error)
 	SaveConfig() (controller.Status, string, error)
@@ -87,8 +91,32 @@ func (c *SocketClient) SetProfile(name string) (controller.Status, string, error
 	return *resp.Status, resp.Message, nil
 }
 
-func (c *SocketClient) TuneProfile(tempDeltaC, cruiseDeltaPct float64) (controller.Status, string, error) {
-	resp, err := c.call(Request{Action: "tune", TempDeltaC: tempDeltaC, CruiseDeltaPct: cruiseDeltaPct})
+func (c *SocketClient) TuneProfile(tempDeltaC, cruiseDeltaPct, fanDeltaPct float64) (controller.Status, string, error) {
+	resp, err := c.call(Request{Action: "tune", TempDeltaC: tempDeltaC, CruiseDeltaPct: cruiseDeltaPct, FanDeltaPct: fanDeltaPct})
+	if err != nil || resp.Status == nil {
+		return controller.Status{}, "", err
+	}
+	return *resp.Status, resp.Message, nil
+}
+
+func (c *SocketClient) SetFanMode(mode config.FanMode, fixedPct *float64) (controller.Status, string, error) {
+	resp, err := c.call(Request{Action: "set_fan_mode", FanMode: mode, FanFixedPct: fixedPct})
+	if err != nil || resp.Status == nil {
+		return controller.Status{}, "", err
+	}
+	return *resp.Status, resp.Message, nil
+}
+
+func (c *SocketClient) CycleFanMode() (controller.Status, string, error) {
+	resp, err := c.call(Request{Action: "cycle_fan_mode"})
+	if err != nil || resp.Status == nil {
+		return controller.Status{}, "", err
+	}
+	return *resp.Status, resp.Message, nil
+}
+
+func (c *SocketClient) SetFanMax(pct float64) (controller.Status, string, error) {
+	resp, err := c.call(Request{Action: "set_fan_max", FanMaxPct: &pct})
 	if err != nil || resp.Status == nil {
 		return controller.Status{}, "", err
 	}
@@ -139,11 +167,37 @@ func (l *LocalClient) SetProfile(name string) (controller.Status, string, error)
 	return l.ctrl.Status(), fmt.Sprintf("Switched to profile %q", name), nil
 }
 
-func (l *LocalClient) TuneProfile(tempDeltaC, cruiseDeltaPct float64) (controller.Status, string, error) {
-	if err := l.ctrl.TuneActiveProfile(tempDeltaC, cruiseDeltaPct); err != nil {
+func (l *LocalClient) TuneProfile(tempDeltaC, cruiseDeltaPct, fanDeltaPct float64) (controller.Status, string, error) {
+	if err := l.ctrl.TuneActiveProfile(tempDeltaC, cruiseDeltaPct, fanDeltaPct); err != nil {
 		return controller.Status{}, "", err
 	}
 	return l.ctrl.Status(), "Updated live profile tuning", nil
+}
+
+func (l *LocalClient) SetFanMode(mode config.FanMode, fixedPct *float64) (controller.Status, string, error) {
+	if err := l.ctrl.SetFanMode(mode, fixedPct); err != nil {
+		return controller.Status{}, "", err
+	}
+	msg := fmt.Sprintf("Fan mode set to %s", mode)
+	if fixedPct != nil {
+		msg = fmt.Sprintf("Fan mode set to %s (%.0f%%)", mode, *fixedPct)
+	}
+	return l.ctrl.Status(), msg, nil
+}
+
+func (l *LocalClient) CycleFanMode() (controller.Status, string, error) {
+	next, err := l.ctrl.CycleFanMode()
+	if err != nil {
+		return controller.Status{}, "", err
+	}
+	return l.ctrl.Status(), fmt.Sprintf("Fan mode: %s", next), nil
+}
+
+func (l *LocalClient) SetFanMax(pct float64) (controller.Status, string, error) {
+	if err := l.ctrl.SetFanMax(pct); err != nil {
+		return controller.Status{}, "", err
+	}
+	return l.ctrl.Status(), fmt.Sprintf("Max fan speed capped at %.0f%%", pct), nil
 }
 
 func (l *LocalClient) SetPaused(paused bool) (controller.Status, string, error) {
@@ -152,7 +206,7 @@ func (l *LocalClient) SetPaused(paused bool) (controller.Status, string, error) 
 	}
 	msg := "Resumed dynamic control"
 	if paused {
-		msg = "Paused dynamic control (stock clocks restored)"
+		msg = "Paused dynamic control (stock clocks & fans restored)"
 	}
 	return l.ctrl.Status(), msg, nil
 }
