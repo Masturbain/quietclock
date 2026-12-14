@@ -57,6 +57,7 @@ type Status struct {
 	FanMode           config.FanMode            `json:"fan_mode"`
 	FanTargetPct      float64                   `json:"fan_target_pct"`
 	FanAppliedPct     float64                   `json:"fan_applied_pct"`
+	FanTempC          float64                   `json:"fan_temp_c"` // smoothed temperature driving the curve
 	FanEmergency      bool                      `json:"fan_emergency"`
 	FanPlatformActive string                    `json:"fan_platform_active"`
 	Telemetry         hardware.Telemetry        `json:"telemetry"`
@@ -699,6 +700,7 @@ func (c *Controller) Status() Status {
 		FanMode:           prof.FanMode,
 		FanTargetPct:      c.fanTargetPct,
 		FanAppliedPct:     c.fanAppliedPct,
+		FanTempC:          c.fan.smoothC,
 		FanEmergency:      c.fanEmergency,
 		FanPlatformActive: c.fanPlatformActive,
 		Telemetry:         c.telemetry,

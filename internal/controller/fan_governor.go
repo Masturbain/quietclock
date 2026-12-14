@@ -10,6 +10,7 @@ const (
 	fanStartPct        = 15.0             // a stopped fan starts once the curve asks for this much
 	fanStopPct         = 8.0              // and stops only once the curve asks for less than this
 	fanStopDelay       = 20 * time.Second // ... for this long
+	fanHeatingC        = 4.0              // short average this far above the slow one means heating
 	fanFastRampPerSec  = 25.0             // used for safety overrides and fixed mode
 	fanFastTempTauSec  = 1.0
 	emergencyConfirm   = 2 * time.Second
@@ -89,7 +90,9 @@ func (g *fanGovernor) follow(target float64, r fanResponse, now time.Time, dt fl
 		if g.idleSince.IsZero() {
 			g.idleSince = now
 		}
-		if now.Sub(g.idleSince) >= fanStopDelay && g.applied <= r.minSpin+fanDeadbandPct {
+		// Do not stop just as the next burst arrives, only to restart seconds later.
+		heating := g.fastC > g.smoothC+fanHeatingC
+		if !heating && now.Sub(g.idleSince) >= fanStopDelay && g.applied <= r.minSpin+fanDeadbandPct {
 			g.force(0, r, now)
 			return 0
 		}

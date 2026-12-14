@@ -121,3 +121,30 @@ func TestFanDoesNotFlapOnAndOffAroundTheStartTemperature(t *testing.T) {
 		}
 	}
 }
+
+func TestFanDoesNotStopJustAsABurstArrives(t *testing.T) {
+	g := &fanGovernor{}
+	r := fanResponse{smoothingSec: 6, holdSec: 5, rampUp: 6, rampDown: 2, minSpin: 25}
+	now := time.Now()
+	g.observe(45, 0.3, r.smoothingSec)
+	g.force(25, r, now)
+	step := func(temp, target float64) float64 {
+		now = now.Add(300 * time.Millisecond)
+		g.observe(temp, 0.3, r.smoothingSec)
+		return g.follow(target, r, now, 0.3)
+	}
+	for i := 0; i < 65; i++ { // 19.5s idle: just short of the stop delay
+		step(45, 0)
+	}
+	for i := 0; i < 5; i++ {
+		if step(70, 0) == 0 {
+			t.Fatal("fan stopped while the temperature was climbing")
+		}
+	}
+	for i := 0; i < 100; i++ {
+		step(45, 0)
+	}
+	if g.applied != 0 {
+		t.Fatalf("fan should stop once idle again, still %.0f%%", g.applied)
+	}
+}
