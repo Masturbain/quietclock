@@ -22,6 +22,8 @@ type ControlClient interface {
 	SetFanMax(pct float64) (controller.Status, string, error)
 	SetPaused(paused bool) (controller.Status, string, error)
 	ToggleAutoBattery() (controller.Status, string, error)
+	SetFanSettings(profile string, s config.FanSettings) (controller.Status, string, error)
+	ResetFanSettings(profile string) (controller.Status, string, error)
 	SaveConfig() (controller.Status, string, error)
 }
 
@@ -147,6 +149,22 @@ func (c *SocketClient) SaveConfig() (controller.Status, string, error) {
 	return *resp.Status, resp.Message, nil
 }
 
+func (c *SocketClient) SetFanSettings(profile string, fs config.FanSettings) (controller.Status, string, error) {
+	resp, err := c.call(Request{Action: "set_fan_settings", Profile: profile, FanSettings: &fs})
+	if err != nil || resp.Status == nil {
+		return controller.Status{}, "", err
+	}
+	return *resp.Status, resp.Message, nil
+}
+
+func (c *SocketClient) ResetFanSettings(profile string) (controller.Status, string, error) {
+	resp, err := c.call(Request{Action: "reset_fan_settings", Profile: profile})
+	if err != nil || resp.Status == nil {
+		return controller.Status{}, "", err
+	}
+	return *resp.Status, resp.Message, nil
+}
+
 // LocalClient wraps an in-process Controller directly (used in --demo and standalone mode).
 type LocalClient struct {
 	ctrl *controller.Controller
@@ -225,4 +243,18 @@ func (l *LocalClient) SaveConfig() (controller.Status, string, error) {
 		return controller.Status{}, "", err
 	}
 	return l.ctrl.Status(), "Saved configuration to disk", nil
+}
+
+func (l *LocalClient) SetFanSettings(profile string, fs config.FanSettings) (controller.Status, string, error) {
+	if err := l.ctrl.SetFanSettings(profile, fs); err != nil {
+		return controller.Status{}, "", err
+	}
+	return l.ctrl.Status(), fmt.Sprintf("Applied fan curve to %q (not saved yet)", profile), nil
+}
+
+func (l *LocalClient) ResetFanSettings(profile string) (controller.Status, string, error) {
+	if err := l.ctrl.ResetFanSettings(profile); err != nil {
+		return controller.Status{}, "", err
+	}
+	return l.ctrl.Status(), fmt.Sprintf("Restored default fan curve for %q", profile), nil
 }

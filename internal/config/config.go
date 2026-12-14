@@ -92,9 +92,7 @@ type FanConfig struct {
 	Enabled             bool     `toml:"enabled" json:"enabled"`
 	Backend             string   `toml:"backend" json:"backend"` // auto, hwmon, thinkpad, acpi, ec, platform, none
 	SyncPlatformProfile bool     `toml:"sync_platform_profile" json:"sync_platform_profile"`
-	HysteresisC         float64  `toml:"hysteresis_c" json:"hysteresis_c"`
-	RampUpPctPerSec     float64  `toml:"ramp_up_pct_per_sec" json:"ramp_up_pct_per_sec"`
-	RampDownPctPerSec   float64  `toml:"ramp_down_pct_per_sec" json:"ramp_down_pct_per_sec"`
+	MinSpinPct          float64  `toml:"min_spin_pct" json:"min_spin_pct"` // lowest duty that keeps the fan turning
 	CriticalTempC       float64  `toml:"critical_temp_c" json:"critical_temp_c"`
 	EmergencyTempC      float64  `toml:"emergency_temp_c" json:"emergency_temp_c"`
 	NBFCConfig          string   `toml:"nbfc_config" json:"nbfc_config"`
@@ -128,6 +126,12 @@ type Profile struct {
 	FanMaxPct          float64         `toml:"fan_max_pct" json:"fan_max_pct"`
 	FanFixedPct        float64         `toml:"fan_fixed_pct" json:"fan_fixed_pct"`
 	FanCurve           []FanCurvePoint `toml:"fan_curve" json:"fan_curve"`
+
+	// Fan response: how calmly the fan follows the curve.
+	FanSmoothingSec      float64 `toml:"fan_smoothing_sec" json:"fan_smoothing_sec"`
+	FanHoldSec           float64 `toml:"fan_hold_sec" json:"fan_hold_sec"`
+	FanRampUpPctPerSec   float64 `toml:"fan_ramp_up_pct_per_sec" json:"fan_ramp_up_pct_per_sec"`
+	FanRampDownPctPerSec float64 `toml:"fan_ramp_down_pct_per_sec" json:"fan_ramp_down_pct_per_sec"`
 }
 
 // Config is the top-level daemon and profile configuration.
@@ -166,9 +170,7 @@ func DefaultConfig() *Config {
 			Enabled:             true,
 			Backend:             "auto",
 			SyncPlatformProfile: true,
-			HysteresisC:         4.0,
-			RampUpPctPerSec:     25.0,
-			RampDownPctPerSec:   10.0,
+			MinSpinPct:          25.0,
 			CriticalTempC:       88.0,
 			EmergencyTempC:      92.0,
 			NBFCConfig:          "",
@@ -205,11 +207,15 @@ func DefaultConfig() *Config {
 				FanFixedPct:        20,
 				FanCurve: []FanCurvePoint{
 					{TempC: 45, SpeedPct: 0},
-					{TempC: 56, SpeedPct: 0},
-					{TempC: 64, SpeedPct: 18},
-					{TempC: 74, SpeedPct: 30},
-					{TempC: 82, SpeedPct: 60},
+					{TempC: 60, SpeedPct: 0},
+					{TempC: 68, SpeedPct: 25},
+					{TempC: 76, SpeedPct: 30},
+					{TempC: 84, SpeedPct: 60},
 				},
+				FanSmoothingSec:      8,
+				FanHoldSec:           10,
+				FanRampUpPctPerSec:   4,
+				FanRampDownPctPerSec: 1.5,
 			},
 			"quiet": {
 				Description:        "Smart dynamic quiet: absorbs micro-spikes silently, ramps smoothly on real sustained load.",
@@ -238,11 +244,15 @@ func DefaultConfig() *Config {
 				FanFixedPct:        30,
 				FanCurve: []FanCurvePoint{
 					{TempC: 45, SpeedPct: 0},
-					{TempC: 58, SpeedPct: 0},
-					{TempC: 66, SpeedPct: 22},
-					{TempC: 75, SpeedPct: 45},
-					{TempC: 84, SpeedPct: 75},
+					{TempC: 60, SpeedPct: 0},
+					{TempC: 68, SpeedPct: 28},
+					{TempC: 76, SpeedPct: 45},
+					{TempC: 85, SpeedPct: 75},
 				},
+				FanSmoothingSec:      8,
+				FanHoldSec:           12,
+				FanRampUpPctPerSec:   5,
+				FanRampDownPctPerSec: 2,
 			},
 			"balanced": {
 				Description:        "Responsive daily driver: faster boost with moderate thermal & PL2 ceiling.",
@@ -267,15 +277,19 @@ func DefaultConfig() *Config {
 				PlatformProfile:    "balanced",
 				FanMode:            FanModeCurve,
 				FanMinPct:          0,
-				FanMaxPct:          75,
+				FanMaxPct:          85,
 				FanFixedPct:        50,
 				FanCurve: []FanCurvePoint{
-					{TempC: 45, SpeedPct: 0},
-					{TempC: 54, SpeedPct: 20},
-					{TempC: 65, SpeedPct: 45},
-					{TempC: 76, SpeedPct: 70},
-					{TempC: 85, SpeedPct: 95},
+					{TempC: 50, SpeedPct: 0},
+					{TempC: 60, SpeedPct: 28},
+					{TempC: 70, SpeedPct: 42},
+					{TempC: 78, SpeedPct: 60},
+					{TempC: 86, SpeedPct: 85},
 				},
+				FanSmoothingSec:      6,
+				FanHoldSec:           15,
+				FanRampUpPctPerSec:   6,
+				FanRampDownPctPerSec: 2,
 			},
 			"performance": {
 				Description:        "Unleashed performance: full clocks, turbo always enabled, high thermal headroom.",
@@ -303,11 +317,16 @@ func DefaultConfig() *Config {
 				FanMaxPct:          100,
 				FanFixedPct:        80,
 				FanCurve: []FanCurvePoint{
-					{TempC: 40, SpeedPct: 25},
-					{TempC: 55, SpeedPct: 45},
-					{TempC: 70, SpeedPct: 75},
-					{TempC: 82, SpeedPct: 100},
+					{TempC: 50, SpeedPct: 30},
+					{TempC: 65, SpeedPct: 45},
+					{TempC: 75, SpeedPct: 65},
+					{TempC: 82, SpeedPct: 85},
+					{TempC: 88, SpeedPct: 100},
 				},
+				FanSmoothingSec:      5,
+				FanHoldSec:           15,
+				FanRampUpPctPerSec:   10,
+				FanRampDownPctPerSec: 3,
 			},
 			"battery": {
 				Description:        "Max battery life: ultra-low wattage, cool & silent on the go.",
@@ -336,10 +355,14 @@ func DefaultConfig() *Config {
 				FanFixedPct:        15,
 				FanCurve: []FanCurvePoint{
 					{TempC: 45, SpeedPct: 0},
-					{TempC: 58, SpeedPct: 0},
-					{TempC: 66, SpeedPct: 18},
-					{TempC: 76, SpeedPct: 40},
+					{TempC: 60, SpeedPct: 0},
+					{TempC: 68, SpeedPct: 25},
+					{TempC: 78, SpeedPct: 40},
 				},
+				FanSmoothingSec:      8,
+				FanHoldSec:           10,
+				FanRampUpPctPerSec:   4,
+				FanRampDownPctPerSec: 2,
 			},
 		},
 	}
@@ -404,6 +427,19 @@ func Load(path string) (*Config, error) {
 		if !md.IsDefined("profiles", name, "fan_fixed_pct") {
 			p.FanFixedPct = fallback.FanFixedPct
 		}
+		if !md.IsDefined("profiles", name, "fan_smoothing_sec") {
+			p.FanSmoothingSec = fallback.FanSmoothingSec
+		}
+		if !md.IsDefined("profiles", name, "fan_hold_sec") {
+			p.FanHoldSec = fallback.FanHoldSec
+		}
+		if !md.IsDefined("profiles", name, "fan_ramp_up_pct_per_sec") {
+			p.FanRampUpPctPerSec = fallback.FanRampUpPctPerSec
+		}
+		if !md.IsDefined("profiles", name, "fan_ramp_down_pct_per_sec") {
+			p.FanRampDownPctPerSec = fallback.FanRampDownPctPerSec
+		}
+		upgradeLegacyCurve(name, &p, fallback)
 		if !md.IsDefined("profiles", name, "fan_curve") {
 			p.FanCurve = append([]FanCurvePoint(nil), fallback.FanCurve...)
 		}
@@ -500,15 +536,10 @@ func validateFanConfig(f *FanConfig) error {
 	default:
 		return fmt.Errorf("invalid fan.backend %q (expected auto, tuxedo_io, clevo_acpi, clevo_ec, hwmon, thinkpad, acpi, ec, platform, or none)", f.Backend)
 	}
-	if f.HysteresisC <= 0 {
-		f.HysteresisC = 4.0
+	if f.MinSpinPct <= 0 {
+		f.MinSpinPct = 25
 	}
-	if f.RampUpPctPerSec <= 0 {
-		f.RampUpPctPerSec = 25.0
-	}
-	if f.RampDownPctPerSec <= 0 {
-		f.RampDownPctPerSec = 10.0
-	}
+	f.MinSpinPct = clampPct(f.MinSpinPct, 1, 60)
 	if f.CriticalTempC <= 0 {
 		f.CriticalTempC = 88.0
 	}
@@ -595,6 +626,14 @@ func validateProfile(name string, p *Profile) error {
 	p.FanMinPct = clampPct(p.FanMinPct, 0, 100)
 	p.FanMaxPct = clampPct(p.FanMaxPct, p.FanMinPct, 100)
 	p.FanFixedPct = clampPct(p.FanFixedPct, 0, 100)
+	p.FanSmoothingSec = clampPct(p.FanSmoothingSec, 0.5, 60)
+	p.FanHoldSec = clampPct(p.FanHoldSec, 0, 180)
+	if p.FanRampUpPctPerSec <= 0 {
+		p.FanRampUpPctPerSec = 6
+	}
+	if p.FanRampDownPctPerSec <= 0 {
+		p.FanRampDownPctPerSec = 2
+	}
 	if len(p.FanCurve) > 0 {
 		for i := range p.FanCurve {
 			p.FanCurve[i].TempC = clampPct(p.FanCurve[i].TempC, 20, 105)

@@ -71,7 +71,11 @@ type persistedState struct {
 	AutoBatterySwitch bool   `json:"auto_battery_switch"`
 }
 
-const maxHistoryLen = 60
+// History keeps one sample per interval so graphs span minutes, not seconds.
+const (
+	maxHistoryLen   = 240
+	historyInterval = time.Second
+)
 
 // Controller runs the closed-loop dynamic clock, EPP, turbo, thermal, and fan algorithm.
 type Controller struct {
@@ -101,7 +105,7 @@ type Controller struct {
 	lastOnAC          *bool
 
 	// Fan controller state
-	fanFilteredTempC  float64
+	fan               fanGovernor
 	fanTargetPct      float64
 	fanAppliedPct     float64
 	fanEmergency      bool
@@ -279,6 +283,7 @@ func (c *Controller) Step(now time.Time) {
 		c.thermalPenaltyPct = 0
 		c.fanEmergency = false
 		c.fanManualActive = false
+		c.fan = fanGovernor{}
 		c.appendHistoryLocked(tel)
 		return
 	}
@@ -330,7 +335,7 @@ func (c *Controller) Step(now time.Time) {
 	}
 
 	// 4. Fan Curve Engine + Non-Negotiable Thermal Safety Override.
-	c.stepFanControlLocked(tel, prof, dt)
+	c.stepFanControlLocked(tel, prof, now, dt)
 
 	if c.fanEmergency {
 		c.thermalPenaltyPct = 70.0
@@ -360,154 +365,6 @@ func (c *Controller) Step(now time.Time) {
 	}
 
 	c.appendHistoryLocked(tel)
-}
-
-func (c *Controller) stepFanControlLocked(tel hardware.Telemetry, prof config.Profile, dt float64) {
-	effectiveTemp := tel.PackageTempC
-	if tel.GPUTempC > effectiveTemp && tel.GPUTempC <= 115 {
-		effectiveTemp = tel.GPUTempC
-	}
-	if effectiveTemp <= 0 {
-		c.badTempTicks++
-		if c.badTempTicks >= 10 {
-			c.fanEmergency = false
-			c.fanTargetPct = 0
-			c.fanAppliedPct = 0
-			if !c.readOnly && c.fanManualActive {
-				_ = c.backend.SetFanAuto()
-				c.fanManualActive = false
-			}
-		}
-		return
-	}
-	c.badTempTicks = 0
-
-	// Asymmetric thermal filter: responds smoothly on heat-up, resists rapid spin-down hunting.
-	if c.fanFilteredTempC <= 0 {
-		c.fanFilteredTempC = effectiveTemp
-	} else if effectiveTemp > c.fanFilteredTempC {
-		alpha := clamp(dt/1.5, 0.15, 0.6)
-		c.fanFilteredTempC += (effectiveTemp - c.fanFilteredTempC) * alpha
-	} else if effectiveTemp < c.fanFilteredTempC-c.cfg.Fan.HysteresisC {
-		targetFilt := effectiveTemp + c.cfg.Fan.HysteresisC*0.5
-		alpha := clamp(dt/2.0, 0.12, 0.5)
-		c.fanFilteredTempC += (targetFilt - c.fanFilteredTempC) * alpha
-	}
-
-	// Sync ACPI platform_profile if enabled.
-	if !c.readOnly && c.cfg.Fan.Enabled && c.cfg.Fan.SyncPlatformProfile && prof.PlatformProfile != "" {
-		if active, err := c.backend.SetPlatformProfile(prof.PlatformProfile); err == nil && active != "" {
-			c.fanPlatformActive = active
-		}
-	} else if tel.FanControl.PlatformProfile != "" {
-		c.fanPlatformActive = tel.FanControl.PlatformProfile
-	}
-
-	// Emergency thermal override (non-negotiable safety net).
-	emergTemp := c.cfg.Fan.EmergencyTempC
-	critTemp := c.cfg.Fan.CriticalTempC
-	enterEmerg := effectiveTemp >= emergTemp
-	stayEmerg := c.fanEmergency && effectiveTemp > emergTemp-5.0
-	if enterEmerg || stayEmerg {
-		c.fanEmergency = true
-		c.fanTargetPct = 100
-		c.fanAppliedPct = 100
-		if !c.readOnly && c.cfg.Fan.Enabled && c.cfg.Fan.Backend != "none" {
-			if err := c.backend.SetFanSpeed(100); err != nil && c.lastErr == "" {
-				c.lastErr = fmt.Sprintf("emergency fan override: %v", err)
-			}
-			c.fanManualActive = true
-		}
-		return
-	}
-	c.fanEmergency = false
-
-	if !c.cfg.Fan.Enabled || c.cfg.Fan.Backend == "none" {
-		c.fanTargetPct = 0
-		c.fanAppliedPct = 0
-		if !c.readOnly && c.fanManualActive {
-			_ = c.backend.SetFanAuto()
-			c.fanManualActive = false
-		}
-		return
-	}
-
-	// Critical zone: linearly ramp past profile fan_max_pct up to 100%.
-	if effectiveTemp >= critTemp {
-		basePct := clamp(evalFanCurve(prof.FanCurve, c.fanFilteredTempC), prof.FanMinPct, prof.FanMaxPct)
-		if prof.FanMode == config.FanModeFixed {
-			basePct = clamp(prof.FanFixedPct, prof.FanMinPct, prof.FanMaxPct)
-		} else if prof.FanMode == config.FanModeAuto {
-			basePct = 50.0
-		}
-		ratio := clamp((effectiveTemp-critTemp)/math.Max(1.0, emergTemp-critTemp), 0, 1)
-		c.fanTargetPct = clamp(basePct+ratio*(100.0-basePct), 0, 100)
-		c.fanAppliedPct = rampToward(c.fanAppliedPct, c.fanTargetPct, c.cfg.Fan.RampUpPctPerSec*dt, c.cfg.Fan.RampDownPctPerSec*dt)
-		if !c.readOnly {
-			if err := c.backend.SetFanSpeed(c.fanAppliedPct); err != nil && c.lastErr == "" {
-				c.lastErr = fmt.Sprintf("critical fan control: %v", err)
-			}
-			c.fanManualActive = true
-		}
-		return
-	}
-
-	// Normal profile-driven fan control.
-	switch prof.FanMode {
-	case config.FanModeAuto:
-		c.fanTargetPct = 0
-		c.fanAppliedPct = 0
-		if !c.readOnly && c.fanManualActive {
-			if err := c.backend.SetFanAuto(); err != nil && c.lastErr == "" {
-				c.lastErr = fmt.Sprintf("set fan auto: %v", err)
-			}
-			c.fanManualActive = false
-		}
-	case config.FanModeFixed:
-		c.fanTargetPct = clamp(prof.FanFixedPct, prof.FanMinPct, prof.FanMaxPct)
-		c.fanAppliedPct = rampToward(c.fanAppliedPct, c.fanTargetPct, c.cfg.Fan.RampUpPctPerSec*dt, c.cfg.Fan.RampDownPctPerSec*dt)
-		if !c.readOnly {
-			if err := c.backend.SetFanSpeed(c.fanAppliedPct); err != nil && c.lastErr == "" {
-				c.lastErr = fmt.Sprintf("set fixed fan speed: %v", err)
-			}
-			c.fanManualActive = true
-		}
-	default: // FanModeCurve
-		curvePct := evalFanCurve(prof.FanCurve, c.fanFilteredTempC)
-		c.fanTargetPct = clamp(curvePct, prof.FanMinPct, prof.FanMaxPct)
-		c.fanAppliedPct = rampToward(c.fanAppliedPct, c.fanTargetPct, c.cfg.Fan.RampUpPctPerSec*dt, c.cfg.Fan.RampDownPctPerSec*dt)
-		if !c.readOnly {
-			if err := c.backend.SetFanSpeed(c.fanAppliedPct); err != nil && c.lastErr == "" {
-				c.lastErr = fmt.Sprintf("set fan curve speed: %v", err)
-			}
-			c.fanManualActive = true
-		}
-	}
-}
-
-func evalFanCurve(points []config.FanCurvePoint, tempC float64) float64 {
-	if len(points) == 0 {
-		return 0
-	}
-	if tempC <= points[0].TempC {
-		return points[0].SpeedPct
-	}
-	last := points[len(points)-1]
-	if tempC >= last.TempC {
-		return last.SpeedPct
-	}
-	for i := 1; i < len(points); i++ {
-		p0 := points[i-1]
-		p1 := points[i]
-		if tempC <= p1.TempC {
-			if p1.TempC <= p0.TempC {
-				return p1.SpeedPct
-			}
-			t := (tempC - p0.TempC) / (p1.TempC - p0.TempC)
-			return p0.SpeedPct + t*(p1.SpeedPct-p0.SpeedPct)
-		}
-	}
-	return last.SpeedPct
 }
 
 func (c *Controller) applyHardwareLocked(tel hardware.Telemetry, prof config.Profile) {
@@ -584,6 +441,10 @@ func (c *Controller) appendHistoryLocked(tel hardware.Telemetry) {
 		} else {
 			maxPct = 0
 		}
+	}
+
+	if n := len(c.history); n > 0 && tel.Timestamp.Sub(c.history[n-1].Timestamp) < historyInterval-50*time.Millisecond {
+		return
 	}
 
 	pt := HistoryPoint{

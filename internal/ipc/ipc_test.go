@@ -93,3 +93,44 @@ func TestUnixSocketRoundTrip(t *testing.T) {
 		t.Fatalf("server returned error on cancel: %v", err)
 	}
 }
+
+func TestFanSettingsRoundTripOverSocket(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.StatePath = ""
+	ctrl, err := controller.New(cfg, "", hardware.NewMockBackend(false), "test", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(t.TempDir(), "q.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = NewServer(sock, 0o600, "", ctrl).ListenAndServe(ctx) }()
+	client := NewSocketClient(sock)
+	for i := 0; i < 100; i++ {
+		if _, err = client.GetStatus(); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	fs := config.DefaultFanSettings("balanced")
+	fs.Curve[1].SpeedPct = 33
+	st, _, err := client.SetFanSettings("balanced", fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Profiles["balanced"].FanCurve[1].SpeedPct; got != 33 {
+		t.Fatalf("curve not applied, got %.0f", got)
+	}
+	st, _, err = client.ResetFanSettings("balanced")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Profiles["balanced"].FanCurve[1].SpeedPct; got == 33 {
+		t.Fatal("reset did not restore the default curve")
+	}
+	fs.Curve = nil
+	if _, _, err := client.SetFanSettings("balanced", fs); err == nil {
+		t.Fatal("an empty curve must be rejected")
+	}
+}

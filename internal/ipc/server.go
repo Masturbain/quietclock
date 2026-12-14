@@ -142,6 +142,19 @@ func (s *Server) dispatch(req Request) Response {
 			return Response{OK: false, Error: err.Error()}
 		}
 		msg = fmt.Sprintf("Max fan speed capped at %.0f%%", *req.FanMaxPct)
+	case "set_fan_settings":
+		if req.FanSettings == nil {
+			return Response{OK: false, Error: "fan_settings is required"}
+		}
+		if err := s.ctrl.SetFanSettings(req.Profile, *req.FanSettings); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		msg = fmt.Sprintf("Applied fan curve to %q (not saved yet)", req.Profile)
+	case "reset_fan_settings":
+		if err := s.ctrl.ResetFanSettings(req.Profile); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		msg = fmt.Sprintf("Restored default fan curve for %q", req.Profile)
 	case "set_paused":
 		if err := s.ctrl.SetPaused(req.Paused); err != nil {
 			return Response{OK: false, Error: err.Error()}

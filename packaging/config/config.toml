@@ -24,9 +24,8 @@ enabled = true
 backend = "auto"
 # Automatically sync /sys/firmware/acpi/platform_profile with the active profile
 sync_platform_profile = true
-hysteresis_c = 4.0
-ramp_up_pct_per_sec = 25.0
-ramp_down_pct_per_sec = 10.0
+# Lowest duty that keeps the fan turning (Clevo fans stall below 25%)
+min_spin_pct = 25.0
 # Safety overrides: bypass profile fan_max_pct at critical_temp_c, force 100% fan at emergency_temp_c
 critical_temp_c = 88.0
 emergency_temp_c = 92.0
@@ -74,25 +73,30 @@ fan_mode = "curve"
 fan_min_pct = 0.0
 fan_max_pct = 25.0
 fan_fixed_pct = 20.0
+# fan response: average the temperature, hold before slowing, ramp gently
+fan_smoothing_sec = 8.0
+fan_hold_sec = 10.0
+fan_ramp_up_pct_per_sec = 4.0
+fan_ramp_down_pct_per_sec = 1.5
 
 [[profiles.silent.fan_curve]]
 temp_c = 45.0
 speed_pct = 0.0
 
 [[profiles.silent.fan_curve]]
-temp_c = 56.0
+temp_c = 60.0
 speed_pct = 0.0
 
 [[profiles.silent.fan_curve]]
-temp_c = 64.0
-speed_pct = 18.0
+temp_c = 68.0
+speed_pct = 25.0
 
 [[profiles.silent.fan_curve]]
-temp_c = 74.0
+temp_c = 76.0
 speed_pct = 30.0
 
 [[profiles.silent.fan_curve]]
-temp_c = 82.0
+temp_c = 84.0
 speed_pct = 60.0
 
 [profiles.quiet]
@@ -120,25 +124,29 @@ fan_mode = "curve"
 fan_min_pct = 0.0
 fan_max_pct = 45.0
 fan_fixed_pct = 30.0
+fan_smoothing_sec = 8.0
+fan_hold_sec = 12.0
+fan_ramp_up_pct_per_sec = 5.0
+fan_ramp_down_pct_per_sec = 2.0
 
 [[profiles.quiet.fan_curve]]
 temp_c = 45.0
 speed_pct = 0.0
 
 [[profiles.quiet.fan_curve]]
-temp_c = 58.0
+temp_c = 60.0
 speed_pct = 0.0
 
 [[profiles.quiet.fan_curve]]
-temp_c = 66.0
-speed_pct = 22.0
+temp_c = 68.0
+speed_pct = 28.0
 
 [[profiles.quiet.fan_curve]]
-temp_c = 75.0
+temp_c = 76.0
 speed_pct = 45.0
 
 [[profiles.quiet.fan_curve]]
-temp_c = 84.0
+temp_c = 85.0
 speed_pct = 75.0
 
 [profiles.balanced]
@@ -164,28 +172,32 @@ pl2_watts = 38.0
 platform_profile = "balanced"
 fan_mode = "curve"
 fan_min_pct = 0.0
-fan_max_pct = 75.0
+fan_max_pct = 85.0
 fan_fixed_pct = 50.0
+fan_smoothing_sec = 6.0
+fan_hold_sec = 15.0
+fan_ramp_up_pct_per_sec = 6.0
+fan_ramp_down_pct_per_sec = 2.0
 
 [[profiles.balanced.fan_curve]]
-temp_c = 45.0
+temp_c = 50.0
 speed_pct = 0.0
 
 [[profiles.balanced.fan_curve]]
-temp_c = 54.0
-speed_pct = 20.0
+temp_c = 60.0
+speed_pct = 28.0
 
 [[profiles.balanced.fan_curve]]
-temp_c = 65.0
-speed_pct = 45.0
+temp_c = 70.0
+speed_pct = 42.0
 
 [[profiles.balanced.fan_curve]]
-temp_c = 76.0
-speed_pct = 70.0
+temp_c = 78.0
+speed_pct = 60.0
 
 [[profiles.balanced.fan_curve]]
-temp_c = 85.0
-speed_pct = 95.0
+temp_c = 86.0
+speed_pct = 85.0
 
 [profiles.performance]
 description = "Unleashed performance: full clocks, turbo always enabled, high thermal & fan headroom."
@@ -212,21 +224,29 @@ fan_mode = "curve"
 fan_min_pct = 0.0
 fan_max_pct = 100.0
 fan_fixed_pct = 80.0
+fan_smoothing_sec = 5.0
+fan_hold_sec = 15.0
+fan_ramp_up_pct_per_sec = 10.0
+fan_ramp_down_pct_per_sec = 3.0
 
 [[profiles.performance.fan_curve]]
-temp_c = 40.0
-speed_pct = 25.0
+temp_c = 50.0
+speed_pct = 30.0
 
 [[profiles.performance.fan_curve]]
-temp_c = 55.0
+temp_c = 65.0
 speed_pct = 45.0
 
 [[profiles.performance.fan_curve]]
-temp_c = 70.0
-speed_pct = 75.0
+temp_c = 75.0
+speed_pct = 65.0
 
 [[profiles.performance.fan_curve]]
 temp_c = 82.0
+speed_pct = 85.0
+
+[[profiles.performance.fan_curve]]
+temp_c = 88.0
 speed_pct = 100.0
 
 [profiles.battery]
@@ -254,19 +274,23 @@ fan_mode = "curve"
 fan_min_pct = 0.0
 fan_max_pct = 25.0
 fan_fixed_pct = 15.0
+fan_smoothing_sec = 8.0
+fan_hold_sec = 10.0
+fan_ramp_up_pct_per_sec = 4.0
+fan_ramp_down_pct_per_sec = 2.0
 
 [[profiles.battery.fan_curve]]
 temp_c = 45.0
 speed_pct = 0.0
 
 [[profiles.battery.fan_curve]]
-temp_c = 58.0
+temp_c = 60.0
 speed_pct = 0.0
 
 [[profiles.battery.fan_curve]]
-temp_c = 66.0
-speed_pct = 18.0
+temp_c = 68.0
+speed_pct = 25.0
 
 [[profiles.battery.fan_curve]]
-temp_c = 76.0
+temp_c = 78.0
 speed_pct = 40.0
