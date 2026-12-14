@@ -488,6 +488,8 @@ func (c *Controller) switchProfileLocked(name string, userInitiated bool) {
 	c.pAppliedPct = p.PCoreCruisePct
 	c.eAppliedPct = p.ECoreCruisePct
 	c.thermalPenaltyPct = 0
+	// A new profile should take effect now, not after the old fan hold.
+	c.fan.holdUntil = time.Time{}
 	c.boostActive = false
 	c.highLoadSince = time.Time{}
 	c.lowLoadSince = time.Time{}

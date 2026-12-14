@@ -29,6 +29,9 @@ fan_curve = [{temp_c=40,speed_pct=10},{temp_c=80,speed_pct=60}]
 	if !slices.Equal(got.Curve, want.Curve) || got.MaxPct != want.MaxPct || got.HoldSec != want.HoldSec {
 		t.Fatalf("v1.2.0 default curve should be upgraded, got %+v", got)
 	}
+	if got := cfg.Profiles["balanced"].TargetTempC; got != 80 {
+		t.Fatalf("old balanced target should be upgraded, got %.0f", got)
+	}
 	custom := []FanCurvePoint{{TempC: 40, SpeedPct: 10}, {TempC: 80, SpeedPct: 60}}
 	if !slices.Equal(cfg.Profiles["quiet"].FanCurve, custom) {
 		t.Fatalf("custom curve must be kept, got %v", cfg.Profiles["quiet"].FanCurve)

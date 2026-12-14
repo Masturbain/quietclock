@@ -82,7 +82,7 @@ func (g *fanGovernor) follow(target float64, r fanResponse, now time.Time, dt fl
 		}
 		// Jump straight to the stall floor: fans cannot spin slower anyway.
 		g.spinning = true
-		g.applied = math.Min(target, r.minSpin)
+		g.applied = r.minSpin
 		g.holdUntil = now.Add(seconds(r.holdSec))
 	}
 

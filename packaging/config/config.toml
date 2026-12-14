@@ -130,16 +130,16 @@ fan_ramp_up_pct_per_sec = 5.0
 fan_ramp_down_pct_per_sec = 2.0
 
 [[profiles.quiet.fan_curve]]
-temp_c = 45.0
+temp_c = 55.0
 speed_pct = 0.0
 
 [[profiles.quiet.fan_curve]]
-temp_c = 60.0
-speed_pct = 0.0
+temp_c = 62.0
+speed_pct = 25.0
 
 [[profiles.quiet.fan_curve]]
-temp_c = 68.0
-speed_pct = 28.0
+temp_c = 70.0
+speed_pct = 30.0
 
 [[profiles.quiet.fan_curve]]
 temp_c = 76.0
@@ -151,7 +151,7 @@ speed_pct = 75.0
 
 [profiles.balanced]
 description = "Responsive daily driver: faster boost with moderate thermal, PL2 & fan curve."
-target_temp_c = 74.0
+target_temp_c = 80.0
 hysteresis_c = 3.0
 min_freq_pct = 35.0
 p_core_cruise_pct = 65.0
@@ -174,7 +174,7 @@ fan_mode = "curve"
 fan_min_pct = 0.0
 fan_max_pct = 85.0
 fan_fixed_pct = 50.0
-fan_smoothing_sec = 6.0
+fan_smoothing_sec = 8.0
 fan_hold_sec = 15.0
 fan_ramp_up_pct_per_sec = 6.0
 fan_ramp_down_pct_per_sec = 2.0
@@ -188,12 +188,16 @@ temp_c = 60.0
 speed_pct = 28.0
 
 [[profiles.balanced.fan_curve]]
-temp_c = 70.0
-speed_pct = 42.0
+temp_c = 68.0
+speed_pct = 40.0
 
 [[profiles.balanced.fan_curve]]
-temp_c = 78.0
-speed_pct = 60.0
+temp_c = 74.0
+speed_pct = 64.0
+
+[[profiles.balanced.fan_curve]]
+temp_c = 80.0
+speed_pct = 80.0
 
 [[profiles.balanced.fan_curve]]
 temp_c = 86.0
@@ -224,8 +228,8 @@ fan_mode = "curve"
 fan_min_pct = 0.0
 fan_max_pct = 100.0
 fan_fixed_pct = 80.0
-fan_smoothing_sec = 5.0
-fan_hold_sec = 15.0
+fan_smoothing_sec = 8.0
+fan_hold_sec = 20.0
 fan_ramp_up_pct_per_sec = 10.0
 fan_ramp_down_pct_per_sec = 3.0
 
@@ -234,19 +238,19 @@ temp_c = 50.0
 speed_pct = 30.0
 
 [[profiles.performance.fan_curve]]
-temp_c = 65.0
-speed_pct = 45.0
+temp_c = 60.0
+speed_pct = 42.0
 
 [[profiles.performance.fan_curve]]
-temp_c = 75.0
-speed_pct = 65.0
+temp_c = 68.0
+speed_pct = 58.0
 
 [[profiles.performance.fan_curve]]
-temp_c = 82.0
-speed_pct = 85.0
+temp_c = 74.0
+speed_pct = 88.0
 
 [[profiles.performance.fan_curve]]
-temp_c = 88.0
+temp_c = 80.0
 speed_pct = 100.0
 
 [profiles.battery]

@@ -55,14 +55,23 @@ func TestShortBurstsDoNotPumpTheFan(t *testing.T) {
 		t.Run(profile, func(t *testing.T) {
 			s := newSim(t, profile, 62)
 			s.run(62, 60)
-			s.duty = nil
-			for i := 0; i < 6; i++ {
+			start := s.duty[len(s.duty)-1]
+			burst := func() {
 				s.run(78, 3)
 				s.run(61, 7)
 			}
-			lo, hi := span(s.duty)
-			if hi-lo > 12 {
-				t.Fatalf("fan swung %.0f%%..%.0f%% over 3s bursts, want a swing of at most 12 points", lo, hi)
+			s.duty = nil
+			burst()
+			if _, hi := span(s.duty); hi-start > 15 {
+				t.Fatalf("one 3s burst moved the fan from %.0f%% to %.0f%%", start, hi)
+			}
+			// Once it has responded, further bursts must not move it up and down.
+			s.duty = nil
+			for i := 0; i < 5; i++ {
+				burst()
+			}
+			if lo, hi := span(s.duty); hi-lo > 5 {
+				t.Fatalf("fan pumped between %.0f%% and %.0f%% over repeated bursts", lo, hi)
 			}
 		})
 	}

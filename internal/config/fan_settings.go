@@ -97,8 +97,14 @@ var legacyCurves = map[string][]FanCurvePoint{
 func upgradeLegacyCurve(name string, p *Profile, fallback Profile) {
 	if old, ok := legacyCurves[name]; ok && slices.Equal(p.FanCurve, old) {
 		p.FanCurve = slices.Clone(fallback.FanCurve)
+		// The old balanced cap and target go with the old curve. A 74°C
+		// target sits just under where firmware already throttles, and the
+		// two limiters fought each other.
 		if name == "balanced" && p.FanMaxPct == 75 {
 			p.FanMaxPct = fallback.FanMaxPct
+		}
+		if name == "balanced" && p.TargetTempC == 74 {
+			p.TargetTempC = fallback.TargetTempC
 		}
 	}
 }
