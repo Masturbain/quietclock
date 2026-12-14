@@ -361,7 +361,7 @@ func (m Model) renderProfilesPanel(innerW int) string {
 	// Active profile details & live tuning
 	prof := st.Profiles[st.ActiveProfile]
 	sb.WriteString("\n")
-	sb.WriteString(styleSectionHeader.Render("ACTIVE POLICY: " + strings.ToUpper(st.ActiveProfile)) + "\n")
+	sb.WriteString(styleSectionHeader.Render("ACTIVE POLICY: "+strings.ToUpper(st.ActiveProfile)) + "\n")
 	sb.WriteString(lipgloss.NewStyle().Foreground(colorMuted).Width(innerW).Render(prof.Description) + "\n\n")
 
 	sb.WriteString(fmt.Sprintf("%s %s %s\n",

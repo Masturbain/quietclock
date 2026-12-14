@@ -398,4 +398,3 @@ func TestGPUTempDrivesFanSafetyAndCurve(t *testing.T) {
 			st.Phase, st.FanEmergency)
 	}
 }
-

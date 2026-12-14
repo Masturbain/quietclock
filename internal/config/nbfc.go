@@ -18,10 +18,10 @@ var DefaultNBFCSearchDirs = []string{
 }
 
 type nbfcModelConfig struct {
-	NotebookModel               string                      `json:"NotebookModel"`
-	ReadWriteWords              bool                        `json:"ReadWriteWords"`
-	FanConfigurations           []nbfcFanConfig             `json:"FanConfigurations"`
-	RegisterWriteConfigurations []nbfcRegisterWriteConfig   `json:"RegisterWriteConfigurations"`
+	NotebookModel               string                    `json:"NotebookModel"`
+	ReadWriteWords              bool                      `json:"ReadWriteWords"`
+	FanConfigurations           []nbfcFanConfig           `json:"FanConfigurations"`
+	RegisterWriteConfigurations []nbfcRegisterWriteConfig `json:"RegisterWriteConfigurations"`
 }
 
 type nbfcFanConfig struct {

@@ -13,16 +13,16 @@ import (
 
 // HwmonProbeEntry describes a single hwmon fan/PWM interface found during probing.
 type HwmonProbeEntry struct {
-	HwmonDir   string `json:"hwmon_dir"`
-	Chip       string `json:"chip"`
-	FanLabel   string `json:"fan_label"`
-	HasRPM     bool   `json:"has_rpm"`
-	RPM        int    `json:"rpm"`
-	HasPWM     bool   `json:"has_pwm"`
-	PWMWritable bool  `json:"pwm_writable"`
-	HasEnable  bool   `json:"has_enable"`
-	EnableWritable bool `json:"enable_writable"`
-	IgnoredGPU bool   `json:"ignored_gpu"`
+	HwmonDir       string `json:"hwmon_dir"`
+	Chip           string `json:"chip"`
+	FanLabel       string `json:"fan_label"`
+	HasRPM         bool   `json:"has_rpm"`
+	RPM            int    `json:"rpm"`
+	HasPWM         bool   `json:"has_pwm"`
+	PWMWritable    bool   `json:"pwm_writable"`
+	HasEnable      bool   `json:"has_enable"`
+	EnableWritable bool   `json:"enable_writable"`
+	IgnoredGPU     bool   `json:"ignored_gpu"`
 }
 
 // ProbeReport summarizes all hardware sensors, fan interfaces, kernel modules, and unlock steps.
