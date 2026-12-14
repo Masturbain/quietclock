@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -98,6 +99,7 @@ type Telemetry struct {
 // Snapshot stores original hardware settings so they can be restored on exit or pause.
 type Snapshot struct {
 	CoreMaxFreqKHz map[int]int64
+	Uncapped       []int // cores that had no frequency limit of their own
 	CoreEPP        map[int]string
 	HasTurbo       bool
 	TurboEnabled   bool
@@ -202,6 +204,7 @@ func (b *LinuxBackend) discover() error {
 		return err
 	}
 	b.discoverTurbo()
+	b.probeTurboMax()
 	b.discoverTempSensor()
 	b.discoverRAPL()
 	b.discoverFans()
@@ -342,6 +345,37 @@ func (b *LinuxBackend) discoverTurbo() {
 	if _, err := os.Stat(genericBoost); err == nil {
 		b.turboPath = genericBoost
 		b.turboInverted = false
+	}
+}
+
+// probeTurboMax learns the turbo clocks when the daemon starts with turbo off:
+// intel_pstate reports only the base clock as cpuinfo_max_freq in that state,
+// so turbo is switched on just long enough to read the real maximum.
+func (b *LinuxBackend) probeTurboMax() {
+	if b.turboPath == "" || !isWritable(b.turboPath) {
+		return
+	}
+	off, on := "0", "1"
+	if b.turboInverted {
+		off, on = "1", "0"
+	}
+	if strings.TrimSpace(readStringFile(b.turboPath)) != off {
+		return
+	}
+	if os.WriteFile(b.turboPath, []byte(on), 0o644) != nil {
+		return
+	}
+	for _, id := range b.coreIDs {
+		b.refreshMaxFreq(id)
+	}
+	_ = os.WriteFile(b.turboPath, []byte(off), 0o644)
+}
+
+// refreshMaxFreq keeps the highest hardware maximum seen for a core.
+func (b *LinuxBackend) refreshMaxFreq(id int) {
+	path := filepath.Join(b.sysRoot, "devices", "system", "cpu", fmt.Sprintf("cpu%d", id), "cpufreq", "cpuinfo_max_freq")
+	if v, err := readInt64File(path); err == nil && v > b.coreMaxKHz[id] {
+		b.coreMaxKHz[id] = v
 	}
 }
 
@@ -515,6 +549,7 @@ func (b *LinuxBackend) ReadTelemetry() (Telemetry, error) {
 		capFreq, _ := readInt64File(filepath.Join(freqDir, "scaling_max_freq"))
 		epp := strings.TrimSpace(readStringFile(filepath.Join(freqDir, "energy_performance_preference")))
 		gov := strings.TrimSpace(readStringFile(filepath.Join(freqDir, "scaling_governor")))
+		b.refreshMaxFreq(id)
 		load := coreLoads[id]
 		if load > t.MaxCoreLoad {
 			t.MaxCoreLoad = load
@@ -705,6 +740,12 @@ func (b *LinuxBackend) Snapshot() (Snapshot, error) {
 	for _, id := range b.coreIDs {
 		freqDir := filepath.Join(cpuBase, fmt.Sprintf("cpu%d", id), "cpufreq")
 		if v, err := readInt64File(filepath.Join(freqDir, "scaling_max_freq")); err == nil {
+			// A core sitting at its current maximum is uncapped; restore it to
+			// the turbo maximum, not to whatever turbo-off reported.
+			if hw, err := readInt64File(filepath.Join(freqDir, "cpuinfo_max_freq")); err == nil && v >= hw {
+				v = b.coreMaxKHz[id]
+				snap.Uncapped = append(snap.Uncapped, id)
+			}
 			snap.CoreMaxFreqKHz[id] = v
 		}
 		if epp := strings.TrimSpace(readStringFile(filepath.Join(freqDir, "energy_performance_preference"))); epp != "" {
@@ -740,18 +781,23 @@ func (b *LinuxBackend) Snapshot() (Snapshot, error) {
 // Restore writes back previously snapshotted values.
 func (b *LinuxBackend) Restore(snap Snapshot) error {
 	var firstErr error
+	b.forgetFreqWrites()
+	// Turbo first: it decides how high the frequency limits may go.
+	if snap.HasTurbo {
+		if err := b.SetTurbo(snap.TurboEnabled); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for id, freq := range snap.CoreMaxFreqKHz {
+		if slices.Contains(snap.Uncapped, id) {
+			freq = max(freq, b.hardwareMax(id))
+		}
 		if err := b.SetCoreMaxFreq(id, freq); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	for id, epp := range snap.CoreEPP {
 		if err := b.SetCoreEPP(id, epp); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if snap.HasTurbo {
-		if err := b.SetTurbo(snap.TurboEnabled); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -764,6 +810,21 @@ func (b *LinuxBackend) Restore(snap Snapshot) error {
 		firstErr = err
 	}
 	return firstErr
+}
+
+func (b *LinuxBackend) forgetFreqWrites() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	clear(b.lastSetFreq)
+	b.lastTurbo = nil
+}
+
+// hardwareMax re-reads and returns a core's highest known frequency.
+func (b *LinuxBackend) hardwareMax(id int) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refreshMaxFreq(id)
+	return b.coreMaxKHz[id]
 }
 
 // SetCoreMaxFreq updates scaling_max_freq for a logical CPU, clamped to hardware bounds.
@@ -846,6 +907,8 @@ func (b *LinuxBackend) SetTurbo(enabled bool) error {
 	}
 	v := enabled
 	b.lastTurbo = &v
+	// The kernel re-clamps frequency limits on a turbo change: write them again.
+	clear(b.lastSetFreq)
 	return nil
 }
 
