@@ -299,7 +299,7 @@ func (m Model) renderEditor(w int) string {
 	footer := m.renderFooter(w, keys)
 
 	used := len(top) + strings.Count(info, "\n") + 1 + 1
-	rows := min(22, max(8, m.height-used-4)) // panel borders + axis + legend
+	rows := max(8, m.height-used-4) // panel borders + axis + legend
 	return strings.Join(append(top, m.renderCurve(w, rows), info, footer), "\n")
 }
 

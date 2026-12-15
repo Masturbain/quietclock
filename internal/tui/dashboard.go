@@ -13,12 +13,11 @@ import (
 
 const (
 	minWidth = 72
-	maxWidth = 140
 )
 
 // View renders the current screen.
 func (m Model) View() string {
-	w := min(maxWidth, max(minWidth, m.width))
+	w := max(minWidth, m.width)
 	if !m.hasStatus {
 		return m.renderConnecting(w)
 	}
@@ -36,7 +35,7 @@ func (m Model) View() string {
 	if rows < 5 {
 		cores, rows = "", free-2
 	}
-	out := append(top, m.renderHistory(w, min(14, max(4, rows))))
+	out := append(top, m.renderHistory(w, max(4, rows)))
 	if cores != "" {
 		out = append(out, cores)
 	}

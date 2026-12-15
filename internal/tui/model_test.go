@@ -214,7 +214,7 @@ func TestCurveEditorAppliesChangesLive(t *testing.T) {
 
 func TestViewsFitTheTerminal(t *testing.T) {
 	m, _ := newTestModel(t)
-	for _, size := range [][2]int{{80, 24}, {100, 30}, {120, 40}, {160, 50}} {
+	for _, size := range [][2]int{{80, 24}, {100, 30}, {120, 40}, {160, 50}, {220, 60}} {
 		updated, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		m = updated.(Model)
 		for name, v := range map[string]string{"dashboard": m.View(), "editor": press(t, m, "tab").View()} {
@@ -223,6 +223,15 @@ func TestViewsFitTheTerminal(t *testing.T) {
 			}
 			if w := lipgloss.Width(v); w > size[0] {
 				t.Errorf("%s at %dx%d is %d columns wide", name, size[0], size[1], w)
+			}
+			if size[0] >= 120 {
+				// Big terminals are used in full, not left in a corner.
+				if w := lipgloss.Width(v); w != size[0] {
+					t.Errorf("%s at %dx%d only uses %d columns", name, size[0], size[1], w)
+				}
+				if h := lipgloss.Height(v); h < size[1]-1 {
+					t.Errorf("%s at %dx%d only uses %d lines", name, size[0], size[1], h)
+				}
 			}
 		}
 	}
