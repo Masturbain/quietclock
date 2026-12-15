@@ -19,6 +19,15 @@ type fakeSource struct {
 	active string
 	auto   bool
 	hot    bool
+	ping   chan struct{}
+}
+
+func (f *fakeSource) Changed() <-chan struct{} { return f.ping }
+func (f *fakeSource) notify() {
+	select {
+	case f.ping <- struct{}{}:
+	default:
+	}
 }
 
 func (f *fakeSource) PowerState() controller.PowerState {
@@ -26,9 +35,15 @@ func (f *fakeSource) PowerState() controller.PowerState {
 	defer f.mu.Unlock()
 	return controller.PowerState{Active: f.active, AutoBattery: f.auto, Throttled: f.hot, Profiles: config.DefaultPowerProfiles()}
 }
-func (f *fakeSource) SetProfile(n string) error { f.mu.Lock(); f.active = n; f.mu.Unlock(); return nil }
-func (f *fakeSource) SetAutoBattery(on bool)    { f.mu.Lock(); f.auto = on; f.mu.Unlock() }
-func (f *fakeSource) get() string               { f.mu.Lock(); defer f.mu.Unlock(); return f.active }
+func (f *fakeSource) SetProfile(n string) error {
+	f.mu.Lock()
+	f.active = n
+	f.mu.Unlock()
+	f.notify()
+	return nil
+}
+func (f *fakeSource) SetAutoBattery(on bool) { f.mu.Lock(); f.auto = on; f.mu.Unlock() }
+func (f *fakeSource) get() string            { f.mu.Lock(); defer f.mu.Unlock(); return f.active }
 
 // privateBus starts a throwaway session bus so the test never touches the real one.
 func privateBus(t *testing.T) string {
@@ -82,7 +97,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 
 func TestPowerProfilesAPI(t *testing.T) {
 	addr := privateBus(t)
-	src := &fakeSource{active: "balanced", auto: true}
+	src := &fakeSource{active: "balanced", auto: true, ping: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srvConn := dial(t, addr)
@@ -199,7 +214,7 @@ func TestConcurrentWritesDoNotDeadlock(t *testing.T) {
 	pollEvery = time.Millisecond
 	t.Cleanup(func() { pollEvery = old })
 	addr := privateBus(t)
-	src := &fakeSource{active: "balanced"}
+	src := &fakeSource{active: "balanced", ping: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() { _ = Serve(ctx, dial(t, addr), src, "test") }()

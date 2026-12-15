@@ -5,3 +5,6 @@
 *.tar.gz
 src/
 pkg/
+*.test
+*.out
+.claude/

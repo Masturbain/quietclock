@@ -39,14 +39,15 @@ const (
 	degradedHot = "high-operating-temperature"
 )
 
-// pollEvery is how often external profile changes are noticed (a variable so tests can hammer it).
-var pollEvery = 500 * time.Millisecond
+// pollEvery only drives thermal-state reporting; profile changes arrive through Source.Changed.
+var pollEvery = 2 * time.Second
 
 // Source is what the service needs from the quietclock controller.
 type Source interface {
 	PowerState() controller.PowerState
 	SetProfile(name string) error
 	SetAutoBattery(on bool)
+	Changed() <-chan struct{}
 }
 
 type hold struct {
@@ -167,6 +168,8 @@ func Serve(ctx context.Context, conn *dbus.Conn, src Source, version string) err
 					}
 				}
 			}
+		case <-s.src.Changed():
+			s.sync()
 		case <-tick.C:
 			s.sync()
 		}
