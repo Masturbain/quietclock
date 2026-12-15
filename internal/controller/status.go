@@ -45,6 +45,7 @@ type Status struct {
 	FanPlatformActive string                    `json:"fan_platform_active"`
 	Telemetry         hardware.Telemetry        `json:"telemetry"`
 	History           []HistoryPoint            `json:"history"`
+	HistoryWindowSec  float64                   `json:"history_window_sec"`
 	LastError         string                    `json:"last_error,omitempty"`
 	ReadOnly          bool                      `json:"read_only"`
 	DemoMode          bool                      `json:"demo_mode"`
@@ -120,10 +121,6 @@ func (c *Controller) appendHistoryLocked(tel hardware.Telemetry) {
 		}
 	}
 
-	if n := len(c.history); n > 0 && tel.Timestamp.Sub(c.history[n-1].Timestamp) < historyInterval-50*time.Millisecond {
-		return
-	}
-
 	pt := HistoryPoint{
 		Timestamp:  tel.Timestamp,
 		TempC:      tel.PackageTempC,
@@ -134,12 +131,72 @@ func (c *Controller) appendHistoryLocked(tel hardware.Telemetry) {
 		FanRPM:     maxRPM,
 		FanPct:     maxPct,
 	}
-	if len(c.history) >= maxHistoryLen {
-		copy(c.history, c.history[1:])
-		c.history[len(c.history)-1] = pt
-	} else {
-		c.history = append(c.history, pt)
+	c.history = append(c.history, pt)
+	// Drop what fell out of the window; compact now and then so the backing array does not grow forever.
+	cut := 0
+	for cut < len(c.history) && pt.Timestamp.Sub(c.history[cut].Timestamp) > historyWindow {
+		cut++
 	}
+	if cut > 0 {
+		c.history = c.history[cut:]
+		if cap(c.history) > 4*len(c.history)+64 {
+			c.history = append(make([]HistoryPoint, 0, 2*len(c.history)+64), c.history...)
+		}
+	}
+}
+
+// resampleHistory averages the raw samples into at most `points` buckets over
+// the history window, so a caller gets one point per column it can draw.
+// Empty buckets (not enough history yet) are skipped; each point carries the
+// bucket's time so callers can place it exactly.
+func resampleHistory(h []HistoryPoint, points int) []HistoryPoint {
+	if len(h) == 0 || points <= 0 {
+		return nil
+	}
+	end := h[len(h)-1].Timestamp
+	start := end.Add(-historyWindow)
+	bucket := historyWindow / time.Duration(points)
+	out := make([]HistoryPoint, 0, min(points, len(h)))
+	var acc HistoryPoint
+	var n float64
+	cur := -1
+	flush := func() {
+		if n == 0 {
+			return
+		}
+		acc.TempC /= n
+		acc.LoadPct /= n
+		acc.AvgFreqMHz /= n
+		acc.CapFreqMHz /= n
+		acc.PowerWatts /= n
+		acc.FanPct /= n
+		acc.FanRPM = int(float64(acc.FanRPM) / n)
+		out = append(out, acc)
+		acc, n = HistoryPoint{}, 0
+	}
+	for _, p := range h {
+		if p.Timestamp.Before(start) {
+			continue
+		}
+		b := min(points-1, int(p.Timestamp.Sub(start)/bucket))
+		if b != cur {
+			flush()
+			cur = b
+		}
+		if n == 0 {
+			acc.Timestamp = p.Timestamp
+		}
+		acc.TempC += p.TempC
+		acc.LoadPct += p.LoadPct
+		acc.AvgFreqMHz += p.AvgFreqMHz
+		acc.CapFreqMHz += p.CapFreqMHz
+		acc.PowerWatts += p.PowerWatts
+		acc.FanPct += p.FanPct
+		acc.FanRPM += p.FanRPM
+		n++
+	}
+	flush()
+	return out
 }
 
 // PowerState is the small slice of state the desktop power-profile service needs.
@@ -163,7 +220,11 @@ func (c *Controller) PowerState() PowerState {
 }
 
 // Status returns a deep-copied snapshot of the live controller state.
-func (c *Controller) Status() Status {
+func (c *Controller) Status() Status { return c.StatusWithHistory(int(historyWindow / time.Second)) }
+
+// StatusWithHistory is Status with the history resampled to the given number
+// of points (one per terminal column for a graph).
+func (c *Controller) StatusWithHistory(points int) Status {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -175,8 +236,7 @@ func (c *Controller) Status() Status {
 		}
 		profilesCopy[k] = pCopy
 	}
-	histCopy := make([]HistoryPoint, len(c.history))
-	copy(histCopy, c.history)
+	histCopy := resampleHistory(c.history, points)
 
 	var sustainedMS int64
 	if !c.highLoadSince.IsZero() && !c.lastTick.IsZero() {
@@ -211,6 +271,7 @@ func (c *Controller) Status() Status {
 		FanPlatformActive: c.fanPlatformActive,
 		Telemetry:         c.telemetry,
 		History:           histCopy,
+		HistoryWindowSec:  historyWindow.Seconds(),
 		LastError:         c.lastErr,
 		ReadOnly:          c.readOnly,
 		DemoMode:          c.demoMode,

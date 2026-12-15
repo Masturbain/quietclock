@@ -104,6 +104,9 @@ func (s *Server) handleConn(conn net.Conn) {
 	_, _ = conn.Write(data)
 }
 
+// maxHistoryPoints bounds what a client can ask for (a very wide terminal needs ~1000).
+const maxHistoryPoints = 1200
+
 func (s *Server) dispatch(req Request) Response {
 	var msg string
 	switch req.Action {
@@ -180,6 +183,11 @@ func (s *Server) dispatch(req Request) Response {
 		return Response{OK: false, Error: fmt.Sprintf("unknown action %q", req.Action)}
 	}
 
-	st := s.ctrl.Status()
+	var st controller.Status
+	if req.HistoryPoints > 0 {
+		st = s.ctrl.StatusWithHistory(min(req.HistoryPoints, maxHistoryPoints))
+	} else {
+		st = s.ctrl.Status()
+	}
 	return Response{OK: true, Message: msg, Status: &st}
 }

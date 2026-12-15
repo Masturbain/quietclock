@@ -235,11 +235,15 @@ func (m Model) renderHistory(w, rows int) string {
 	h := m.status.History
 	plotW := w - 4 - 5
 	c := newCanvas(plotW, rows)
-	// The whole history is spread across the full width, so the graph fills
-	// any terminal; newest sample at the right edge.
+	// The daemon sends one point per graph column; place each by its time so
+	// the graph keeps a fixed scale and fills from the right as history grows.
 	n := len(h)
 	recent := h
-	x := func(i int) float64 { return float64(i) / float64(max(1, n-1)) }
+	window := m.status.HistoryWindowSec
+	if window <= 0 {
+		window = float64(max(1, n))
+	}
+	x := func(i int) float64 { return 1 - h[n-1].Timestamp.Sub(h[i].Timestamp).Seconds()/window }
 	for i := 1; i < n; i++ {
 		c.line(x(i-1), recent[i-1].FanPct/100, x(i), recent[i].FanPct/100, colorAccent)
 	}
@@ -260,7 +264,11 @@ func (m Model) renderHistory(w, rows int) string {
 		}
 		lines[r] = styleMuted.Render(label+"│") + lines[r]
 	}
-	title := fmt.Sprintf("HISTORY %ds  %s %s", n, fg(colorOrange).Render("━ temp °C"), fg(colorAccent).Render("━ fan %"))
+	span := 0
+	if n > 1 {
+		span = int(h[n-1].Timestamp.Sub(h[0].Timestamp).Seconds() + 0.5)
+	}
+	title := fmt.Sprintf("HISTORY %ds  %s %s", span, fg(colorOrange).Render("━ temp °C"), fg(colorAccent).Render("━ fan %"))
 	return panel(title, strings.Join(lines, "\n"), w)
 }
 

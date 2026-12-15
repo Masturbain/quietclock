@@ -16,6 +16,7 @@ type Request struct {
 	FanFixedPct    *float64       `json:"fan_fixed_pct,omitempty"`
 	FanMaxPct      *float64       `json:"fan_max_pct,omitempty"`
 	Paused         bool           `json:"paused,omitempty"`
+	HistoryPoints  int            `json:"history_points,omitempty"` // status: graph columns wanted
 
 	FanSettings *config.FanSettings `json:"fan_settings,omitempty"`
 }

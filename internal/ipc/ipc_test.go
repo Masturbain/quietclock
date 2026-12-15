@@ -134,3 +134,38 @@ func TestFanSettingsRoundTripOverSocket(t *testing.T) {
 		t.Fatal("an empty curve must be rejected")
 	}
 }
+
+func TestSizedHistoryOverTheSocket(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "quietclock.sock")
+	cfg := config.DefaultConfig()
+	cfg.StatePath = ""
+	ctrl, err := controller.New(cfg, "", hardware.NewMockBackend(false), "test", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ {
+		ctrl.Step(time.Now())
+		time.Sleep(2 * time.Millisecond)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = NewServer(sock, 0o600, "", ctrl).ListenAndServe(ctx) }()
+
+	client := NewSocketClient(sock)
+	var st controller.Status
+	for i := 0; i < 40; i++ {
+		if st, err = client.GetStatusSized(maxHistoryPoints * 5); err == nil { // must be clamped, not fail
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(st.History); n == 0 || n > maxHistoryPoints {
+		t.Fatalf("got %d history points, want 1..%d", n, maxHistoryPoints)
+	}
+	if st.HistoryWindowSec != 240 {
+		t.Fatalf("window = %v", st.HistoryWindowSec)
+	}
+}

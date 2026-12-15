@@ -157,3 +157,32 @@ func TestFanDoesNotStopJustAsABurstArrives(t *testing.T) {
 		t.Fatalf("fan should stop once idle again, still %.0f%%", g.applied)
 	}
 }
+
+func TestHistoryResamplesToRequestedPoints(t *testing.T) {
+	end := time.Now()
+	var raw []HistoryPoint
+	for i := 0; i < 800; i++ { // 240 s at the 300 ms poll
+		raw = append(raw, HistoryPoint{Timestamp: end.Add(-time.Duration(799-i) * 300 * time.Millisecond), TempC: float64(i), FanPct: 50})
+	}
+	for _, points := range []int{100, 460, 800} {
+		got := resampleHistory(raw, points)
+		if len(got) == 0 || len(got) > points {
+			t.Fatalf("%d points requested, got %d", points, len(got))
+		}
+		if points <= 460 && len(got) < points*9/10 {
+			t.Fatalf("%d points requested but only %d returned: columns would stay empty", points, len(got))
+		}
+		for i := 1; i < len(got); i++ {
+			if !got[i].Timestamp.After(got[i-1].Timestamp) {
+				t.Fatalf("points out of order at %d", i)
+			}
+		}
+		if got[len(got)-1].TempC < 780 {
+			t.Fatalf("the newest point should be the latest reading, got %.0f", got[len(got)-1].TempC)
+		}
+	}
+	sparse := []HistoryPoint{{Timestamp: end.Add(-2 * time.Second)}, {Timestamp: end.Add(-time.Second)}, {Timestamp: end}}
+	if len(resampleHistory(sparse, 460)) != 3 {
+		t.Fatal("samples further apart than a column should each stay their own point")
+	}
+}

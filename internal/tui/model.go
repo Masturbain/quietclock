@@ -25,6 +25,7 @@ type statusMsg struct {
 	toast   string
 	err     error
 	isToast bool
+	fetched bool // a periodic fetch, so its history is sized for this terminal
 }
 
 // Model is the Bubble Tea application model.
@@ -55,10 +56,18 @@ func tickCmd() tea.Cmd {
 	return tea.Tick(pollInterval, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
+// historyPoints is how many graph columns (braille dots) the dashboard can draw.
+func (m Model) historyPoints() int {
+	if m.width == 0 {
+		return 0
+	}
+	return (max(minWidth, m.width) - 9) * 2
+}
+
 func (m Model) fetchStatusCmd() tea.Cmd {
 	return func() tea.Msg {
-		st, err := m.client.GetStatus()
-		return statusMsg{status: st, err: err}
+		st, err := m.client.GetStatusSized(m.historyPoints())
+		return statusMsg{status: st, err: err, fetched: true}
 	}
 }
 
@@ -79,6 +88,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		return m, m.fetchStatusCmd() // resize the graph's history right away
 	case tickMsg:
 		if time.Now().After(m.toastExpires) {
 			m.toast = ""
@@ -92,6 +102,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.connErr, m.hasStatus = msg.err.Error(), false
 			}
 			return m, nil
+		}
+		if !msg.fetched && m.hasStatus {
+			// Action replies carry default-resolution history; keep the one sized for the graph.
+			msg.status.History, msg.status.HistoryWindowSec = m.status.History, m.status.HistoryWindowSec
 		}
 		m.status, m.hasStatus, m.connErr = msg.status, true, ""
 		if msg.toast != "" {

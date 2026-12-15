@@ -15,6 +15,8 @@ import (
 // ControlClient is the interface used by the TUI and CLI to query and control quietclock.
 type ControlClient interface {
 	GetStatus() (controller.Status, error)
+	// GetStatusSized is GetStatus with the history resampled to `points` columns.
+	GetStatusSized(points int) (controller.Status, error)
 	SetProfile(name string) (controller.Status, string, error)
 	TuneProfile(tempDeltaC, cruiseDeltaPct, fanDeltaPct float64) (controller.Status, string, error)
 	SetFanMode(mode config.FanMode, fixedPct *float64) (controller.Status, string, error)
@@ -59,7 +61,7 @@ func (c *SocketClient) call(req Request) (Response, error) {
 	}
 
 	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 8192), 512*1024)
+	sc.Buffer(make([]byte, 8192), 8<<20)
 	if !sc.Scan() {
 		if err := sc.Err(); err != nil {
 			return Response{}, err
@@ -79,6 +81,14 @@ func (c *SocketClient) call(req Request) (Response, error) {
 
 func (c *SocketClient) GetStatus() (controller.Status, error) {
 	resp, err := c.call(Request{Action: "status"})
+	if err != nil || resp.Status == nil {
+		return controller.Status{}, err
+	}
+	return *resp.Status, nil
+}
+
+func (c *SocketClient) GetStatusSized(points int) (controller.Status, error) {
+	resp, err := c.call(Request{Action: "status", HistoryPoints: points})
 	if err != nil || resp.Status == nil {
 		return controller.Status{}, err
 	}
@@ -176,6 +186,10 @@ func NewLocalClient(ctrl *controller.Controller) *LocalClient {
 
 func (l *LocalClient) GetStatus() (controller.Status, error) {
 	return l.ctrl.Status(), nil
+}
+
+func (l *LocalClient) GetStatusSized(points int) (controller.Status, error) {
+	return l.ctrl.StatusWithHistory(points), nil
 }
 
 func (l *LocalClient) SetProfile(name string) (controller.Status, string, error) {

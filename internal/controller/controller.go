@@ -22,11 +22,10 @@ const (
 	PhasePaused    Phase = "PAUSED"
 )
 
-// History keeps one sample per interval so graphs span minutes, not seconds.
-const (
-	maxHistoryLen   = 240
-	historyInterval = time.Second
-)
+// historyWindow is how far back the graph reaches. Samples are kept at the
+// poll rate and resampled per request, so a graph can use one point per
+// terminal column whatever the terminal width.
+const historyWindow = 240 * time.Second
 
 // Controller runs the closed-loop dynamic clock, EPP, turbo, thermal, and fan algorithm.
 type Controller struct {
@@ -83,7 +82,7 @@ func New(cfg *config.Config, cfgPath string, backend hardware.Backend, version s
 		lastACProfile: cfg.ACProfile,
 		phase:         PhaseCruise,
 		changed:       make(chan struct{}, 1),
-		history:       make([]HistoryPoint, 0, maxHistoryLen),
+		history:       make([]HistoryPoint, 0, 1024),
 	}
 	if c.lastACProfile == "" {
 		c.lastACProfile = cfg.DefaultProfile

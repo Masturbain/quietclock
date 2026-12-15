@@ -237,13 +237,32 @@ func TestViewsFitTheTerminal(t *testing.T) {
 	}
 }
 
-func TestHistoryFillsTheWidth(t *testing.T) {
-	m, _ := newTestModel(t)
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
-	m = updated.(Model)
+func TestHistoryUsesOnePointPerColumn(t *testing.T) {
+	m, ctrl := newTestModel(t)
+	for _, width := range []int{80, 160, 240} {
+		updated, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: 50})
+		m = updated.(Model)
+		want := m.historyPoints()
+		if want != (width-9)*2 {
+			t.Fatalf("width %d asks for %d points", width, want)
+		}
+		st, err := m.client.GetStatusSized(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(st.History) > want {
+			t.Fatalf("width %d got %d points for %d columns", width, len(st.History), want)
+		}
+	}
+	_ = ctrl
+
+	// Fill a wide graph with a full window of 0.5 s samples: it must reach both edges.
+	m.status.HistoryWindowSec = 240
 	m.status.History = nil
-	for i := 0; i < 60; i++ { // a minute of history on a very wide terminal
-		m.status.History = append(m.status.History, controller.HistoryPoint{TempC: 40 + float64(i%20), FanPct: 30})
+	end := time.Now()
+	for i := 0; i < 462; i++ {
+		ts := end.Add(-time.Duration(461-i) * 520 * time.Millisecond)
+		m.status.History = append(m.status.History, controller.HistoryPoint{Timestamp: ts, TempC: 40 + float64(i%20), FanPct: 30})
 	}
 	leftmost := 1 << 30
 	for _, line := range strings.Split(m.renderHistory(240, 20), "\n")[1:19] {
@@ -256,6 +275,6 @@ func TestHistoryFillsTheWidth(t *testing.T) {
 		}
 	}
 	if leftmost > 12 {
-		t.Fatalf("history starts at column %d of 240; it should reach the left edge of the plot", leftmost)
+		t.Fatalf("a full window should reach the left edge, starts at column %d", leftmost)
 	}
 }
