@@ -16,6 +16,7 @@ QuietClock is a small daemon that shapes CPU clocks and power, and drives the fa
 - **Fan curve editor.** Drag points around in the terminal and hear the result immediately.
 - **Profiles.** `silent`, `quiet`, `balanced`, `performance` and `battery`, with automatic switching on unplug.
 - **Burst-aware CPU control.** Brief spikes stay cool; sustained work gets full speed.
+- **Replaces power-profiles-daemon.** The GNOME and KDE power mode chooser, Settings and `powerprofilesctl` control QuietClock profiles.
 - **Safety first.** Critical and emergency temperatures override every setting, and stock behaviour is restored on exit.
 
 ![Fan curve editor](docs/screenshots/fan-curve.svg)
@@ -82,6 +83,22 @@ The editor applies changes as you make them; press `s` to keep them.
 | max fan | Ceiling for this profile | it throttles under long loads |
 
 The same settings live in `/etc/quietclock/config.toml` as `fan_curve`, `fan_smoothing_sec`, `fan_hold_sec`, `fan_ramp_*` and `fan_max_pct`.
+
+## Desktop integration
+
+QuietClock speaks the same D-Bus API as power-profiles-daemon, so it can replace it. The power mode chooser in GNOME or KDE, the Settings app, `powerprofilesctl` and apps that ask for a profile (games, video players) all work, and changes made in QuietClock show up in the desktop too.
+
+Desktops know three profiles, so each maps to one of yours in `/etc/quietclock/config.toml`:
+
+```toml
+[power_profiles]
+enabled = true
+power_saver = "quiet"
+balanced = "balanced"
+performance = "performance"
+```
+
+Installing the Arch package replaces power-profiles-daemon. On other setups, stop it first (`sudo systemctl disable --now power-profiles-daemon`) and run `quietclock power list` to check. `quietclock power` is a drop-in for `powerprofilesctl` (`get`, `set`, `list`, `launch`, `list-holds`).
 
 ## Hardware support
 
