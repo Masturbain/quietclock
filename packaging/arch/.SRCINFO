@@ -1,6 +1,6 @@
 pkgbase = quietclock
 	pkgdesc = Dynamic CPU frequency, thermal and fan controller with TUI; replaces power-profiles-daemon
-	pkgver = 1.4.0
+	pkgver = 1.4.1
 	pkgrel = 1
 	url = https://github.com/Masturbain/quietclock
 	install = quietclock.install
@@ -15,7 +15,7 @@ pkgbase = quietclock
 	conflicts = power-profiles-daemon
 	options = !debug
 	backup = etc/quietclock/config.toml
-	source = quietclock-1.4.0.tar.gz::https://github.com/Masturbain/quietclock/archive/refs/tags/v1.4.0.tar.gz
-	sha256sums = fc5b173b30cdaa7342386b57211dcdeed830d0d842509db43a3c51638845a0fd
+	source = quietclock-1.4.1.tar.gz::https://github.com/Masturbain/quietclock/archive/refs/tags/v1.4.1.tar.gz
+	sha256sums = 956bc3416000b6a4a12801200b1a86ae69a3285afc7fddf46fdd67f04d335c14
 
 pkgname = quietclock

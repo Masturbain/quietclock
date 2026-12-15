@@ -19,7 +19,7 @@ options=('!debug')
 backup=('etc/quietclock/config.toml')
 install=quietclock.install
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('fc5b173b30cdaa7342386b57211dcdeed830d0d842509db43a3c51638845a0fd')
+sha256sums=('956bc3416000b6a4a12801200b1a86ae69a3285afc7fddf46fdd67f04d335c14')
 
 prepare() {
     cd "${pkgname}-${pkgver}"
