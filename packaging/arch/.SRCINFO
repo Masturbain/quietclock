@@ -1,6 +1,6 @@
 pkgbase = quietclock
-	pkgdesc = Dynamic CPU frequency, EPP, thermal/RAPL, and direct fan speed controller with TUI and systemd service
-	pkgver = 1.3.1
+	pkgdesc = Dynamic CPU frequency, thermal and fan controller with TUI; replaces power-profiles-daemon
+	pkgver = 1.4.0
 	pkgrel = 1
 	url = https://github.com/Masturbain/quietclock
 	install = quietclock.install
@@ -11,9 +11,11 @@ pkgbase = quietclock
 	optdepends = lm_sensors: optional hardware sensor utilities
 	optdepends = nbfc-linux: community laptop EC fan register database for quietclock fan import-nbfc
 	optdepends = tuxedo-drivers-dkms: optional kernel driver for Clevo/MEDION/TUXEDO laptops with Secure Boot or locked EC
+	provides = power-profiles-daemon
+	conflicts = power-profiles-daemon
 	options = !debug
 	backup = etc/quietclock/config.toml
-	source = quietclock-1.3.1.tar.gz::https://github.com/Masturbain/quietclock/archive/refs/tags/v1.3.1.tar.gz
-	sha256sums = aa522b9fe1e43d3c06aae75a34e3b13d6467c5369161d77fbf06fc9612313d0c
+	source = quietclock-1.4.0.tar.gz::https://github.com/Masturbain/quietclock/archive/refs/tags/v1.4.0.tar.gz
+	sha256sums = fc5b173b30cdaa7342386b57211dcdeed830d0d842509db43a3c51638845a0fd
 
 pkgname = quietclock
