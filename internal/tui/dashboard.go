@@ -235,11 +235,11 @@ func (m Model) renderHistory(w, rows int) string {
 	h := m.status.History
 	plotW := w - 4 - 5
 	c := newCanvas(plotW, rows)
-	// One sample per braille column, newest at the right edge.
-	n := min(len(h), plotW*2)
-	recent := h[len(h)-n:]
-	offset := plotW*2 - n
-	x := func(i int) float64 { return float64(offset+i) / float64(plotW*2-1) }
+	// The whole history is spread across the full width, so the graph fills
+	// any terminal; newest sample at the right edge.
+	n := len(h)
+	recent := h
+	x := func(i int) float64 { return float64(i) / float64(max(1, n-1)) }
 	for i := 1; i < n; i++ {
 		c.line(x(i-1), recent[i-1].FanPct/100, x(i), recent[i].FanPct/100, colorAccent)
 	}

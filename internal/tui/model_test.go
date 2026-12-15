@@ -236,3 +236,26 @@ func TestViewsFitTheTerminal(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryFillsTheWidth(t *testing.T) {
+	m, _ := newTestModel(t)
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 240, Height: 50})
+	m = updated.(Model)
+	m.status.History = nil
+	for i := 0; i < 60; i++ { // a minute of history on a very wide terminal
+		m.status.History = append(m.status.History, controller.HistoryPoint{TempC: 40 + float64(i%20), FanPct: 30})
+	}
+	leftmost := 1 << 30
+	for _, line := range strings.Split(m.renderHistory(240, 20), "\n")[1:19] {
+		runes := []rune(line)
+		for i := 7; i < len(runes); i++ { // skip border and axis labels
+			if r := runes[i]; r >= 0x2801 && r <= 0x28ff {
+				leftmost = min(leftmost, i)
+				break
+			}
+		}
+	}
+	if leftmost > 12 {
+		t.Fatalf("history starts at column %d of 240; it should reach the left edge of the plot", leftmost)
+	}
+}
