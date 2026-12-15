@@ -4,12 +4,22 @@ import (
 	"fmt"
 	"github.com/Masturbain/quietclock/internal/config"
 	"os"
+	"path/filepath"
 )
 
 // Version is injected at build time via -ldflags "-X main.Version=...".
 var Version = "v1.3.1"
 
 func main() {
+	// Installed as `powerprofilesctl` (symlink), quietclock stands in for the
+	// tool that shipped with power-profiles-daemon.
+	if filepath.Base(os.Args[0]) == "powerprofilesctl" {
+		if err := runPower(os.Args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "powerprofilesctl: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 {
 		if err := runTUI(nil); err != nil {
 			fmt.Fprintf(os.Stderr, "quietclock: %v\n", err)
@@ -53,6 +63,8 @@ func main() {
 		err = runProfiles(args)
 	case "fan":
 		err = runFan(args)
+	case "power", "powerprofilesctl":
+		err = runPower(args)
 	case "probe":
 		err = runProbe(args)
 	case "pause":
@@ -85,6 +97,7 @@ Usage:
   quietclock status [--json]             Print live status (supports JSON for Waybar/Polybar)
   quietclock profiles                    List available profiles, CPU caps, and fan curves
   quietclock fan <subcommand>            Inspect and configure direct fan speed control
+  quietclock power <get|set|list|launch>  Desktop power profiles over D-Bus (powerprofilesctl compatible)
   quietclock probe [--json]              Inspect hardware fan/EC/ACPI interfaces & unlock steps
   quietclock pause                       Pause dynamic control and restore stock clocks & fans
   quietclock resume                      Resume dynamic control

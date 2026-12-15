@@ -17,6 +17,15 @@ auto_battery_switch = true
 battery_profile = "battery"
 ac_profile = "quiet"
 
+# Desktop integration: serves the power-profiles-daemon D-Bus API so the GNOME/KDE
+# power profile chooser, Settings and powerprofilesctl control quietclock.
+# Desktops know three profiles; pick the quietclock profile behind each.
+[power_profiles]
+enabled = true
+power_saver = "quiet"
+balanced = "balanced"
+performance = "performance"
+
 # Direct multi-backend fan control & thermal safety settings
 [fan]
 enabled = true

@@ -1,7 +1,9 @@
 [Unit]
 Description=QuietClock Dynamic CPU Frequency, Thermal & Fan Speed Controller
 Documentation=https://github.com/Masturbain/quietclock
-After=multi-user.target
+After=multi-user.target dbus.socket
+Conflicts=power-profiles-daemon.service
+Wants=dbus.socket
 
 [Service]
 Type=simple

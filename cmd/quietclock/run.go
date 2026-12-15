@@ -8,6 +8,7 @@ import (
 	"github.com/Masturbain/quietclock/internal/controller"
 	"github.com/Masturbain/quietclock/internal/hardware"
 	"github.com/Masturbain/quietclock/internal/ipc"
+	"github.com/Masturbain/quietclock/internal/powerprofiles"
 	"github.com/Masturbain/quietclock/internal/tui"
 	tea "github.com/charmbracelet/bubbletea"
 	"log"
@@ -61,6 +62,10 @@ func runDaemon(args []string) error {
 	st := ctrl.Status()
 	log.Printf("quietclock daemon %s started (profile=%s fan_backend=%s direct_fan=%v socket=%s poll=%dms)",
 		Version, st.ActiveProfile, st.Telemetry.FanControl.Backend, st.Telemetry.FanControl.DirectControl, cfg.SocketPath, cfg.PollIntervalMS)
+
+	if cfg.PowerProfiles.Enabled && !*demo {
+		go powerprofiles.Run(ctx, ctrl, Version)
+	}
 
 	srv := ipc.NewServer(cfg.SocketPath, sockMode, cfg.SocketGroup, ctrl)
 	if err := srv.ListenAndServe(ctx); err != nil {

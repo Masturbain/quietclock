@@ -647,6 +647,34 @@ func (c *Controller) ToggleAutoBattery() bool {
 	return c.cfg.AutoBatterySwitch
 }
 
+// SetAutoBattery enables or disables automatic battery profile switching.
+func (c *Controller) SetAutoBattery(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.AutoBatterySwitch = on
+	c.savePersistedStateLocked()
+}
+
+// PowerState is the small slice of state the desktop power-profile service needs.
+type PowerState struct {
+	Active      string
+	AutoBattery bool
+	Throttled   bool // thermally limited right now
+	Profiles    config.PowerProfilesConfig
+}
+
+// PowerState returns it without copying history like Status does.
+func (c *Controller) PowerState() PowerState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return PowerState{
+		Active:      c.activeProfile,
+		AutoBattery: c.cfg.AutoBatterySwitch,
+		Throttled:   c.thermalPenaltyPct > 0 || c.fanEmergency,
+		Profiles:    c.cfg.PowerProfiles,
+	}
+}
+
 // SaveConfig persists any live-tuned profile changes back to config.toml.
 func (c *Controller) SaveConfig() error {
 	c.mu.Lock()

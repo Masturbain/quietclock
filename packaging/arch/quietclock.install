@@ -4,6 +4,9 @@ post_install() {
     Enable and start the background daemon so it auto-starts on boot:
       sudo systemctl enable --now quietclock.service
 
+    quietclock replaces power-profiles-daemon: the GNOME/KDE power profile
+    chooser, Settings and powerprofilesctl now drive quietclock profiles.
+
     Launch the interactive TUI dashboard (no sudo required):
       quietclock
 

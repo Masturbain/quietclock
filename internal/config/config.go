@@ -136,18 +136,34 @@ type Profile struct {
 
 // Config is the top-level daemon and profile configuration.
 type Config struct {
-	DefaultProfile    string             `toml:"default_profile" json:"default_profile"`
-	PollIntervalMS    int                `toml:"poll_interval_ms" json:"poll_interval_ms"`
-	SocketPath        string             `toml:"socket_path" json:"socket_path"`
-	SocketMode        string             `toml:"socket_mode" json:"socket_mode"`
-	SocketGroup       string             `toml:"socket_group" json:"socket_group"`
-	StatePath         string             `toml:"state_path" json:"state_path"`
-	RestoreOnExit     bool               `toml:"restore_on_exit" json:"restore_on_exit"`
-	AutoBatterySwitch bool               `toml:"auto_battery_switch" json:"auto_battery_switch"`
-	BatteryProfile    string             `toml:"battery_profile" json:"battery_profile"`
-	ACProfile         string             `toml:"ac_profile" json:"ac_profile"`
-	Fan               FanConfig          `toml:"fan" json:"fan"`
-	Profiles          map[string]Profile `toml:"profiles" json:"profiles"`
+	DefaultProfile    string              `toml:"default_profile" json:"default_profile"`
+	PollIntervalMS    int                 `toml:"poll_interval_ms" json:"poll_interval_ms"`
+	SocketPath        string              `toml:"socket_path" json:"socket_path"`
+	SocketMode        string              `toml:"socket_mode" json:"socket_mode"`
+	SocketGroup       string              `toml:"socket_group" json:"socket_group"`
+	StatePath         string              `toml:"state_path" json:"state_path"`
+	RestoreOnExit     bool                `toml:"restore_on_exit" json:"restore_on_exit"`
+	AutoBatterySwitch bool                `toml:"auto_battery_switch" json:"auto_battery_switch"`
+	BatteryProfile    string              `toml:"battery_profile" json:"battery_profile"`
+	ACProfile         string              `toml:"ac_profile" json:"ac_profile"`
+	Fan               FanConfig           `toml:"fan" json:"fan"`
+	PowerProfiles     PowerProfilesConfig `toml:"power_profiles" json:"power_profiles"`
+	Profiles          map[string]Profile  `toml:"profiles" json:"profiles"`
+}
+
+// PowerProfilesConfig controls the power-profiles-daemon compatible D-Bus
+// service that lets desktop environments and apps drive quietclock profiles.
+// Desktops only know three profiles, so each one maps to a quietclock profile.
+type PowerProfilesConfig struct {
+	Enabled     bool   `toml:"enabled" json:"enabled"`
+	PowerSaver  string `toml:"power_saver" json:"power_saver"`
+	Balanced    string `toml:"balanced" json:"balanced"`
+	Performance string `toml:"performance" json:"performance"`
+}
+
+// DefaultPowerProfiles maps the three desktop profiles onto the built-ins.
+func DefaultPowerProfiles() PowerProfilesConfig {
+	return PowerProfilesConfig{Enabled: true, PowerSaver: "quiet", Balanced: "balanced", Performance: "performance"}
 }
 
 var builtinOrder = []string{"silent", "quiet", "balanced", "performance", "battery"}
@@ -179,6 +195,7 @@ func DefaultConfig() *Config {
 				IOPath:  DefaultECIOPath,
 			},
 		},
+		PowerProfiles: DefaultPowerProfiles(),
 		Profiles: map[string]Profile{
 			"silent": {
 				Description:        "Whisper-quiet mode: disables turbo, caps P-cores & RAPL tightly to keep fans off.",
@@ -406,6 +423,7 @@ func Load(path string) (*Config, error) {
 	cfg.BatteryProfile = raw.BatteryProfile
 	cfg.ACProfile = raw.ACProfile
 	cfg.Fan = raw.Fan
+	cfg.PowerProfiles = raw.PowerProfiles
 
 	def := DefaultConfig()
 	for name, p := range raw.Profiles {
@@ -516,6 +534,20 @@ func (c *Config) Validate() error {
 	if c.ACProfile != "" {
 		if _, ok := c.Profiles[c.ACProfile]; !ok {
 			return fmt.Errorf("ac_profile %q not found in profiles", c.ACProfile)
+		}
+	}
+
+	pp := &c.PowerProfiles
+	for _, m := range []struct {
+		key string
+		val *string
+		def string
+	}{{"power_saver", &pp.PowerSaver, "quiet"}, {"balanced", &pp.Balanced, "balanced"}, {"performance", &pp.Performance, "performance"}} {
+		if *m.val == "" {
+			*m.val = m.def
+		}
+		if _, ok := c.Profiles[*m.val]; !ok {
+			return fmt.Errorf("power_profiles.%s %q not found in profiles", m.key, *m.val)
 		}
 	}
 

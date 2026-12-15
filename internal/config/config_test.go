@@ -241,3 +241,21 @@ func TestFindMatchingNBFCConfigs(t *testing.T) {
 		t.Fatalf("expected Acer Swift SF314-512 top match, got %+v", matches)
 	}
 }
+
+func TestPowerProfilesMapping(t *testing.T) {
+	cfg := DefaultConfig()
+	if !cfg.PowerProfiles.Enabled || cfg.PowerProfiles.PowerSaver != "quiet" {
+		t.Fatalf("unexpected defaults: %+v", cfg.PowerProfiles)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.PowerProfiles.Performance = "nope"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("a mapping to a missing profile must be rejected")
+	}
+	cfg.PowerProfiles.Performance = ""
+	if err := cfg.Validate(); err != nil || cfg.PowerProfiles.Performance != "performance" {
+		t.Fatalf("empty mapping should fall back to the default, got %q (%v)", cfg.PowerProfiles.Performance, err)
+	}
+}
