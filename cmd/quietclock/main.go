@@ -7,7 +7,7 @@ import (
 )
 
 // Version is injected at build time via -ldflags "-X main.Version=...".
-var Version = "v1.3.0"
+var Version = "v1.3.1"
 
 func main() {
 	if len(os.Args) < 2 {
